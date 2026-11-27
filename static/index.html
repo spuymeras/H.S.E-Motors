@@ -84,9 +84,9 @@
 <div id="root"></div>
 
 <script type="text/babel" data-type="module" data-presets="react">
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { Car, TrendingUp, Users, LogOut, Plus, X, Pencil, Trash2, ShieldCheck, Search, RefreshCw, Target, Building2, Minimize2, Maximize2, Star, FileSpreadsheet, FileUp, Receipt, Wallet, PiggyBank, FastForward, Sun, Moon } from "lucide-react";
+import { Car, TrendingUp, Users, LogOut, Plus, X, Pencil, Trash2, ShieldCheck, Search, RefreshCw, Target, Building2, Minimize2, Maximize2, Star, FileSpreadsheet, FileUp, Receipt, Wallet, PiggyBank, FastForward, Sun, Moon, Camera, Check, FileText, Download, Share2, ClipboardCheck } from "lucide-react";
 
 // ---------- API ----------
 
@@ -499,6 +499,12 @@ export default function App() {
           >
             Avis Google
           </button>
+          <button
+            style={{ ...styles.onglet, ...(vue === "edl" ? styles.ongletActif : {}) }}
+            onClick={() => setVue("edl")}
+          >
+            États des lieux
+          </button>
           {peutToutVoir && (
             <button
               style={{ ...styles.onglet, ...(vue === "equipe" ? styles.ongletActif : {}) }}
@@ -712,6 +718,16 @@ export default function App() {
               onErreur={setErreur}
             />
           </>
+        )}
+
+        {vue === "edl" && (
+          <EtatsDesLieux
+            utilisateur={utilisateur}
+            estAdmin={estAdmin}
+            estAnimateur={estAnimateur}
+            entreprises={entreprises}
+            onErreur={setErreur}
+          />
         )}
 
         {vue === "equipe" && peutToutVoir && (
@@ -3712,6 +3728,790 @@ function ModalEntreprise({ entreprise, onFermer, onValider }) {
 }
 
 // ---------- Styles ----------
+
+// ---------- États des lieux de réception ----------
+
+const ETAPES_EDL = ["Identité", "Photos", "Contrôles", "Dégâts", "Signer"];
+
+const edl = {
+  conteneur: { maxWidth: 720, margin: "0 auto" },
+  carte: { background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 12, padding: "16px 18px", marginBottom: 12 },
+  input: {
+    width: "100%", padding: "12px 12px", background: "var(--bg)", border: "1px solid var(--border)", borderRadius: 8,
+    color: "var(--text)", fontSize: 16, marginTop: 6, fontFamily: "'Inter', sans-serif", boxSizing: "border-box",
+  },
+  label: { display: "block", fontSize: 12.5, color: "var(--text-muted)", marginBottom: 14 },
+  titreSection: { fontFamily: "'Space Grotesk', sans-serif", fontSize: 15, fontWeight: 600, margin: "0 0 12px" },
+  bouton: {
+    display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7, padding: "12px 18px", background: "var(--accent)",
+    border: "none", borderRadius: 10, color: "var(--on-accent)", fontSize: 15, fontWeight: 600, cursor: "pointer", fontFamily: "'Inter', sans-serif",
+  },
+  boutonDiscret: {
+    display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7, padding: "12px 18px", background: "transparent",
+    border: "1px solid var(--border)", borderRadius: 10, color: "var(--text)", fontSize: 15, fontWeight: 600, cursor: "pointer", fontFamily: "'Inter', sans-serif",
+  },
+  puce: (couleur) => ({
+    display: "inline-block", fontSize: 11.5, fontWeight: 600, padding: "3px 9px", borderRadius: 20,
+    color: couleur, background: `color-mix(in srgb, ${couleur} 15%, transparent)`,
+  }),
+};
+
+const fmtDateHeureEdl = (iso) =>
+  iso ? new Date(iso + "Z").toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+
+const fmtJourEdl = (iso) =>
+  iso ? new Date(iso + "Z").toLocaleDateString("fr-FR", { day: "2-digit", month: "long" }) : "";
+
+async function compresserImage(fichier, cote = 1600, qualite = 0.75) {
+  let source;
+  try {
+    source = await createImageBitmap(fichier, { imageOrientation: "from-image" });
+  } catch {
+    source = await new Promise((ok, ko) => {
+      const img = new Image();
+      img.onload = () => ok(img);
+      img.onerror = () => ko(new Error("Image illisible"));
+      img.src = URL.createObjectURL(fichier);
+    });
+  }
+  const l = source.width || source.naturalWidth;
+  const h = source.height || source.naturalHeight;
+  const echelle = Math.min(1, cote / Math.max(l, h));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(l * echelle));
+  canvas.height = Math.max(1, Math.round(h * echelle));
+  canvas.getContext("2d").drawImage(source, 0, 0, canvas.width, canvas.height);
+  return new Promise((ok, ko) =>
+    canvas.toBlob((b) => (b ? ok(b) : ko(new Error("Compression impossible"))), "image/jpeg", qualite)
+  );
+}
+
+async function deposerFichierEdl(edlId, cle, blob) {
+  const res = await fetch(`/api/etats-des-lieux/${edlId}/fichiers/${cle}`, {
+    method: "PUT",
+    headers: { "Content-Type": blob.type || "application/octet-stream" },
+    body: blob,
+    credentials: "same-origin",
+  });
+  if (!res.ok) {
+    let message = `Erreur ${res.status}`;
+    try { message = (await res.json()).error || message; } catch {}
+    throw new Error(message);
+  }
+}
+
+// Même logique que la validation du serveur (qui reste l'arbitre) : sert à guider l'agent
+// étape par étape et à débloquer le bouton final.
+function calculerManquantsEdl(modele, donnees, fichiers) {
+  const m = [];
+  const v = donnees.vehicule, ven = donnees.vendeur;
+  if (!v.plaque) m.push({ etape: 0, texte: "Plaque d'immatriculation" });
+  if (!v.marque_modele) m.push({ etape: 0, texte: "Marque et modèle" });
+  if (!v.km) m.push({ etape: 0, texte: "Kilométrage" });
+  if (!ven.nom) m.push({ etape: 0, texte: "Nom du vendeur" });
+  modele.photos_obligatoires.forEach((p) => {
+    if (!fichiers.has(p.cle)) m.push({ etape: 1, texte: `Photo : ${p.libelle}` });
+  });
+  modele.sections.forEach((s) =>
+    s.items.forEach((it) => {
+      if (!(it.id in donnees.controles)) m.push({ etape: 2, texte: `${s.titre} : ${it.libelle}` });
+    })
+  );
+  if (!donnees.degats.length && !donnees.aucun_degat) m.push({ etape: 3, texte: "Ajoutez un dégât ou cochez « Aucun dégât constaté »" });
+  donnees.degats.forEach((d, i) => {
+    if (!d.zone || !d.type) m.push({ etape: 3, texte: `Dégât ${i + 1} : zone et type` });
+    if (!fichiers.has(`degat_${d.id}`)) m.push({ etape: 3, texte: `Dégât ${i + 1} : photo` });
+  });
+  if (donnees.refus_signature) {
+    if (!donnees.motif_refus) m.push({ etape: 4, texte: "Motif du refus de signer" });
+  } else if (!fichiers.has("signature_vendeur")) m.push({ etape: 4, texte: "Signature du vendeur" });
+  if (!fichiers.has("signature_agent")) m.push({ etape: 4, texte: "Signature de l'agent commercial" });
+  return m;
+}
+
+function PhotoEmplacement({ edlId, cle, libelle, obligatoire, present, onChange, onErreur }) {
+  const refInput = useRef(null);
+  const [enCours, setEnCours] = useState(false);
+  const [version, setVersion] = useState(0);
+
+  const choisir = async (ev) => {
+    const fichier = ev.target.files?.[0];
+    ev.target.value = "";
+    if (!fichier) return;
+    setEnCours(true);
+    try {
+      const blob = await compresserImage(fichier);
+      await deposerFichierEdl(edlId, cle, blob);
+      setVersion((v) => v + 1);
+      onChange(cle, true);
+    } catch (e) {
+      onErreur(`Photo « ${libelle} » : ${e.message}`);
+    } finally {
+      setEnCours(false);
+    }
+  };
+
+  const retirer = async () => {
+    try {
+      await api(`/api/etats-des-lieux/${edlId}/fichiers/${cle}`, { method: "DELETE" });
+      onChange(cle, false);
+    } catch (e) {
+      onErreur(e.message);
+    }
+  };
+
+  return (
+    <div style={{ border: `1px ${present ? "solid" : "dashed"} ${present ? "var(--positive)" : obligatoire ? "var(--negative)" : "var(--border)"}`, borderRadius: 10, overflow: "hidden", background: "var(--bg)" }}>
+      <input ref={refInput} type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={choisir} data-cle={cle} />
+      <button
+        type="button"
+        onClick={() => refInput.current?.click()}
+        disabled={enCours}
+        style={{ display: "block", width: "100%", padding: 0, border: "none", background: "transparent", cursor: "pointer", color: "var(--text)" }}
+      >
+        {present ? (
+          <img
+            src={`/api/etats-des-lieux/${edlId}/fichiers/${cle}?v=${version}`}
+            alt={libelle}
+            style={{ display: "block", width: "100%", height: 120, objectFit: "cover" }}
+          />
+        ) : (
+          <div style={{ height: 120, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 6, color: "var(--text-muted)" }}>
+            <Camera size={26} />
+            <span style={{ fontSize: 12 }}>{enCours ? "Envoi…" : "Prendre la photo"}</span>
+          </div>
+        )}
+      </button>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, padding: "7px 9px", fontSize: 12.5 }}>
+        <span style={{ lineHeight: 1.25 }}>
+          {libelle}
+          {obligatoire && !present && <span style={{ color: "var(--negative)" }}> *</span>}
+        </span>
+        {present && (
+          <span style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+            <button type="button" aria-label="Reprendre la photo" onClick={() => refInput.current?.click()} style={edl.puceBouton}><Camera size={14} /></button>
+            <button type="button" aria-label="Supprimer la photo" onClick={retirer} style={edl.puceBouton}><Trash2 size={14} /></button>
+          </span>
+        )}
+      </div>
+      {enCours && present && <div style={{ fontSize: 11.5, textAlign: "center", paddingBottom: 6, color: "var(--text-muted)" }}>Envoi…</div>}
+    </div>
+  );
+}
+edl.puceBouton = { background: "transparent", border: "1px solid var(--border)", borderRadius: 6, padding: 5, color: "var(--text-muted)", cursor: "pointer", display: "inline-flex" };
+
+function ZoneSignature({ edlId, cle, titre, nom, present, onChange, onErreur }) {
+  const refCanvas = useRef(null);
+  const dessin = useRef({ actif: false, trace: false });
+  const [aTrace, setATrace] = useState(false);
+  const [enCours, setEnCours] = useState(false);
+  const [version, setVersion] = useState(0);
+
+  useEffect(() => {
+    const canvas = refCanvas.current;
+    if (!canvas || present) return;
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = canvas.clientWidth * ratio;
+    canvas.height = canvas.clientHeight * ratio;
+    const ctx = canvas.getContext("2d");
+    ctx.scale(ratio, ratio);
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "#101828";
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.clientWidth, canvas.clientHeight);
+  }, [present]);
+
+  const point = (ev) => {
+    const r = refCanvas.current.getBoundingClientRect();
+    return { x: ev.clientX - r.left, y: ev.clientY - r.top };
+  };
+  const debut = (ev) => {
+    ev.preventDefault();
+    refCanvas.current.setPointerCapture?.(ev.pointerId);
+    const ctx = refCanvas.current.getContext("2d");
+    const p = point(ev);
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y);
+    ctx.lineTo(p.x + 0.1, p.y + 0.1);
+    ctx.stroke();
+    dessin.current.actif = true;
+  };
+  const trace = (ev) => {
+    if (!dessin.current.actif) return;
+    ev.preventDefault();
+    const ctx = refCanvas.current.getContext("2d");
+    const p = point(ev);
+    ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+    if (!dessin.current.trace) {
+      dessin.current.trace = true;
+      setATrace(true);
+    }
+  };
+  const fin = () => { dessin.current.actif = false; };
+
+  const effacer = () => {
+    const canvas = refCanvas.current;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.clientWidth, canvas.clientHeight);
+    dessin.current.trace = false;
+    setATrace(false);
+  };
+
+  const valider = async () => {
+    setEnCours(true);
+    try {
+      const blob = await new Promise((ok, ko) => refCanvas.current.toBlob((b) => (b ? ok(b) : ko(new Error("Signature illisible"))), "image/png"));
+      await deposerFichierEdl(edlId, cle, blob);
+      setVersion((v) => v + 1);
+      onChange(cle, true);
+    } catch (e) {
+      onErreur(e.message);
+    } finally {
+      setEnCours(false);
+    }
+  };
+
+  const refaire = async () => {
+    try {
+      await api(`/api/etats-des-lieux/${edlId}/fichiers/${cle}`, { method: "DELETE" });
+      dessin.current.trace = false;
+      setATrace(false);
+      onChange(cle, false);
+    } catch (e) {
+      onErreur(e.message);
+    }
+  };
+
+  return (
+    <div style={edl.carte}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", columnGap: 12, marginBottom: 8 }}>
+        <strong style={{ fontSize: 14 }}>{titre}</strong>
+        <span style={{ fontSize: 12.5, color: "var(--text-muted)" }}>{nom}</span>
+      </div>
+      {present ? (
+        <>
+          <img src={`/api/etats-des-lieux/${edlId}/fichiers/${cle}?v=${version}`} alt={`Signature : ${titre}`} style={{ display: "block", width: "100%", maxHeight: 180, objectFit: "contain", background: "#fff", borderRadius: 8, border: "1px solid var(--positive)" }} />
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 10 }}>
+            <span style={{ fontSize: 12.5, color: "var(--positive)" }}>Signature enregistrée</span>
+            <button type="button" style={{ ...edl.boutonDiscret, padding: "8px 12px", fontSize: 13 }} onClick={refaire}>Refaire</button>
+          </div>
+        </>
+      ) : (
+        <>
+          <canvas
+            ref={refCanvas}
+            data-cle={cle}
+            onPointerDown={debut}
+            onPointerMove={trace}
+            onPointerUp={fin}
+            onPointerCancel={fin}
+            onPointerLeave={fin}
+            style={{ display: "block", width: "100%", height: 170, background: "#fff", borderRadius: 8, border: "1px dashed var(--border)", touchAction: "none", cursor: "crosshair" }}
+          />
+          <div style={{ fontSize: 12, color: "var(--text-muted)", margin: "6px 0 10px" }}>Signez avec le doigt dans le cadre blanc.</div>
+          <div style={{ display: "flex", gap: 10 }}>
+            <button type="button" style={{ ...edl.boutonDiscret, flex: 1 }} onClick={effacer} disabled={!aTrace || enCours}>Effacer</button>
+            <button type="button" style={{ ...edl.bouton, flex: 2, opacity: aTrace ? 1 : 0.5 }} onClick={valider} disabled={!aTrace || enCours}>
+              {enCours ? "Enregistrement…" : "Valider la signature"}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function ChoixSegmente({ options, valeur, onChoisir }) {
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+      {options.map((o) => {
+        const actif = valeur === o;
+        return (
+          <button
+            key={o}
+            type="button"
+            onClick={() => onChoisir(o)}
+            style={{
+              padding: "9px 14px", borderRadius: 8, fontSize: 14, cursor: "pointer", fontFamily: "'Inter', sans-serif",
+              border: `1px solid ${actif ? "var(--accent)" : "var(--border)"}`,
+              background: actif ? "var(--accent)" : "var(--bg)", color: actif ? "var(--on-accent)" : "var(--text)", fontWeight: actif ? 600 : 400,
+            }}
+          >
+            {o}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function EtatDesLieuxFormulaire({ detail, modele, onTermine, onQuitter, onErreur }) {
+  const edlId = detail.id;
+  const [donnees, setDonnees] = useState(detail.donnees);
+  const [fichiers, setFichiers] = useState(() => new Set(detail.fichiers));
+  const [etape, setEtape] = useState(0);
+  const [sauvegarde, setSauvegarde] = useState("ok"); // ok | attente | erreur
+  const [validation, setValidation] = useState(false);
+  const minuteur = useRef(null);
+  const derniere = useRef(detail.donnees);
+
+  const envoyer = useCallback(async (d) => {
+    try {
+      await api(`/api/etats-des-lieux/${edlId}`, { method: "PUT", body: { donnees: d } });
+      setSauvegarde("ok");
+    } catch (e) {
+      setSauvegarde("erreur");
+      onErreur(e.message);
+    }
+  }, [edlId, onErreur]);
+
+  const maj = (modif) => {
+    const suivant = modif(derniere.current);
+    derniere.current = suivant;
+    setDonnees(suivant);
+    setSauvegarde("attente");
+    clearTimeout(minuteur.current);
+    minuteur.current = setTimeout(() => envoyer(derniere.current), 700);
+  };
+
+  const vider = async () => {
+    if (minuteur.current) {
+      clearTimeout(minuteur.current);
+      minuteur.current = null;
+      await envoyer(derniere.current);
+    }
+  };
+  useEffect(() => () => clearTimeout(minuteur.current), []);
+
+  const changerFichier = (cle, present) =>
+    setFichiers((prec) => {
+      const n = new Set(prec);
+      if (present) n.add(cle); else n.delete(cle);
+      return n;
+    });
+
+  const champ = (groupe, nom) => (ev) => {
+    const v = nom === "plaque" || nom === "vin" ? ev.target.value.toUpperCase() : ev.target.value;
+    maj((d) => ({ ...d, [groupe]: { ...d[groupe], [nom]: v } }));
+  };
+  const choisirControle = (id, valeur) => maj((d) => ({ ...d, controles: { ...d.controles, [id]: valeur } }));
+  const modifierDegat = (id, champDegat, valeur) =>
+    maj((d) => ({ ...d, degats: d.degats.map((x) => (x.id === id ? { ...x, [champDegat]: valeur } : x)) }));
+  const ajouterDegat = () =>
+    maj((d) => ({ ...d, aucun_degat: false, degats: [...d.degats, { id: d.degats.reduce((m, x) => Math.max(m, x.id), 0) + 1, zone: "", type: "", commentaire: "" }] }));
+  const retirerDegat = (id) => {
+    maj((d) => ({ ...d, degats: d.degats.filter((x) => x.id !== id) }));
+    changerFichier(`degat_${id}`, false);
+  };
+
+  const manquants = calculerManquantsEdl(modele, donnees, fichiers);
+  const manquantsEtape = (i) => manquants.filter((m) => m.etape === i).length;
+
+  const terminer = async () => {
+    setValidation(true);
+    try {
+      await vider();
+      const resultat = await api(`/api/etats-des-lieux/${edlId}/terminer`, { method: "POST" });
+      onTermine(resultat);
+    } catch (e) {
+      onErreur(e.message);
+      setValidation(false);
+    }
+  };
+
+  const quitter = async () => { await vider(); onQuitter(); };
+
+  const placeholderEtat = { ok: "Brouillon enregistré", attente: "Enregistrement…", erreur: "Échec de l'enregistrement" }[sauvegarde];
+
+  return (
+    <div style={edl.conteneur}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 14 }}>
+        <button type="button" style={{ ...edl.boutonDiscret, padding: "8px 12px", fontSize: 13.5 }} onClick={quitter}>← Mes états des lieux</button>
+        <span style={{ fontSize: 12.5, color: sauvegarde === "erreur" ? "var(--negative)" : "var(--text-muted)" }}>
+          {detail.numero} · {placeholderEtat}
+        </span>
+      </div>
+
+      <div style={{ display: "flex", gap: 5, marginBottom: 18 }}>
+        {ETAPES_EDL.map((nom, i) => {
+          const reste = manquantsEtape(i);
+          return (
+            <button
+              key={nom}
+              type="button"
+              onClick={() => setEtape(i)}
+              style={{
+                flex: 1, minWidth: 0, padding: "8px 0", borderRadius: 8, cursor: "pointer", fontSize: 11, fontFamily: "'Inter', sans-serif",
+                border: `1px solid ${etape === i ? "var(--accent)" : "var(--border)"}`,
+                background: etape === i ? "var(--surface)" : "transparent", color: etape === i ? "var(--text)" : "var(--text-muted)", fontWeight: etape === i ? 600 : 400,
+              }}
+            >
+              <div style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{nom}</div>
+              <div style={{ fontSize: 10.5, marginTop: 2, color: reste ? "var(--negative)" : "var(--positive)" }}>{reste ? `${reste} à faire` : "✓ complet"}</div>
+            </button>
+          );
+        })}
+      </div>
+
+      {etape === 0 && (
+        <>
+          <div style={edl.carte}>
+            <h3 style={edl.titreSection}>Véhicule</h3>
+            <label style={edl.label}>Plaque d'immatriculation *
+              <input style={edl.input} value={donnees.vehicule.plaque} onChange={champ("vehicule", "plaque")} placeholder="AB-123-CD" autoCapitalize="characters" />
+            </label>
+            <label style={edl.label}>Marque et modèle *
+              <input style={edl.input} value={donnees.vehicule.marque_modele} onChange={champ("vehicule", "marque_modele")} placeholder="Peugeot 3008" />
+            </label>
+            <label style={{ ...edl.label, marginBottom: 0 }}>Kilométrage *
+              <input style={edl.input} inputMode="numeric" value={donnees.vehicule.km} onChange={champ("vehicule", "km")} placeholder="84500" />
+            </label>
+          </div>
+          <div style={edl.carte}>
+            <h3 style={edl.titreSection}>Vendeur</h3>
+            <label style={edl.label}>Nom *
+              <input style={edl.input} value={donnees.vendeur.nom} onChange={champ("vendeur", "nom")} autoComplete="off" />
+            </label>
+            <label style={{ ...edl.label, marginBottom: 0 }}>Prénom
+              <input style={edl.input} value={donnees.vendeur.prenom} onChange={champ("vendeur", "prenom")} autoComplete="off" />
+            </label>
+          </div>
+        </>
+      )}
+
+      {etape === 1 && (
+        <>
+          <div style={edl.carte}>
+            <h3 style={edl.titreSection}>Photos obligatoires</h3>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(125px, 1fr))", gap: 10 }}>
+              {modele.photos_obligatoires.map((p) => (
+                <PhotoEmplacement key={p.cle} edlId={edlId} cle={p.cle} libelle={p.libelle} obligatoire present={fichiers.has(p.cle)} onChange={changerFichier} onErreur={onErreur} />
+              ))}
+            </div>
+          </div>
+          <div style={edl.carte}>
+            <h3 style={edl.titreSection}>Photos facultatives</h3>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(125px, 1fr))", gap: 10 }}>
+              {modele.photos_facultatives.map((p) => (
+                <PhotoEmplacement key={p.cle} edlId={edlId} cle={p.cle} libelle={p.libelle} present={fichiers.has(p.cle)} onChange={changerFichier} onErreur={onErreur} />
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+
+      {etape === 2 && modele.sections.map((s) => (
+        <div key={s.id} style={edl.carte}>
+          <h3 style={edl.titreSection}>{s.titre}</h3>
+          {s.items.map((it, idx) => (
+            <div key={it.id} style={{ padding: "10px 0", borderTop: idx ? "1px solid var(--border)" : "none" }}>
+              <div style={{ fontSize: 14, marginBottom: 8 }}>{it.libelle}</div>
+              <ChoixSegmente options={it.options} valeur={donnees.controles[it.id]} onChoisir={(o) => choisirControle(it.id, o)} />
+              {it.precision && donnees.controles[it.id] === "Oui" && (
+                <input
+                  style={edl.input}
+                  placeholder="Lesquels ? (ex : ABS, moteur)"
+                  value={donnees.precisions[it.id] || ""}
+                  onChange={(ev) => maj((d) => ({ ...d, precisions: { ...d.precisions, [it.id]: ev.target.value } }))}
+                />
+              )}
+            </div>
+          ))}
+        </div>
+      ))}
+
+      {etape === 3 && (
+        <>
+          <div style={edl.carte}>
+            <h3 style={edl.titreSection}>Dégâts constatés</h3>
+            {donnees.degats.map((d, i) => (
+              <div key={d.id} style={{ border: "1px solid var(--border)", borderRadius: 10, padding: 12, marginBottom: 12, background: "var(--bg)" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                  <strong style={{ fontSize: 13.5 }}>Dégât {i + 1}</strong>
+                  <button type="button" style={{ ...edl.puceBouton, color: "var(--negative)" }} onClick={() => retirerDegat(d.id)} aria-label="Supprimer ce dégât"><Trash2 size={15} /></button>
+                </div>
+                <label style={edl.label}>Zone *
+                  <select style={edl.input} value={d.zone} onChange={(ev) => modifierDegat(d.id, "zone", ev.target.value)}>
+                    <option value="">Choisir…</option>
+                    {modele.zones_degats.map((z) => <option key={z} value={z}>{z}</option>)}
+                  </select>
+                </label>
+                <label style={edl.label}>Type *
+                  <select style={edl.input} value={d.type} onChange={(ev) => modifierDegat(d.id, "type", ev.target.value)}>
+                    <option value="">Choisir…</option>
+                    {modele.types_degats.map((t) => <option key={t} value={t}>{t}</option>)}
+                  </select>
+                </label>
+                <label style={edl.label}>Commentaire
+                  <input style={edl.input} value={d.commentaire} onChange={(ev) => modifierDegat(d.id, "commentaire", ev.target.value)} placeholder="ex : rayure de 10 cm" />
+                </label>
+                <div style={{ maxWidth: 200 }}>
+                  <PhotoEmplacement edlId={edlId} cle={`degat_${d.id}`} libelle="Photo du dégât" obligatoire present={fichiers.has(`degat_${d.id}`)} onChange={changerFichier} onErreur={onErreur} />
+                </div>
+              </div>
+            ))}
+            {donnees.degats.length < modele.max_degats && (
+              <button type="button" style={edl.boutonDiscret} onClick={ajouterDegat}><Plus size={16} /> Ajouter un dégât</button>
+            )}
+            {!donnees.degats.length && (
+              <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 14, fontSize: 14, cursor: "pointer" }}>
+                <input type="checkbox" style={{ width: 20, height: 20 }} checked={donnees.aucun_degat} onChange={(ev) => maj((d) => ({ ...d, aucun_degat: ev.target.checked }))} />
+                Aucun dégât constaté
+              </label>
+            )}
+          </div>
+          <div style={edl.carte}>
+            <h3 style={edl.titreSection}>Remarques</h3>
+            <textarea
+              style={{ ...edl.input, minHeight: 90, marginTop: 0, resize: "vertical" }}
+              value={donnees.remarques}
+              onChange={(ev) => maj((d) => ({ ...d, remarques: ev.target.value }))}
+              placeholder="Toute information utile (facultatif)"
+            />
+          </div>
+        </>
+      )}
+
+      {etape === 4 && (
+        <>
+          <div style={{ ...edl.carte, fontSize: 12.5, color: "var(--text-muted)", lineHeight: 1.5 }}>{modele.mention}</div>
+          {!donnees.refus_signature && (
+            <ZoneSignature
+              edlId={edlId} cle="signature_vendeur" titre="Signature du vendeur"
+              nom={`${donnees.vendeur.prenom} ${donnees.vendeur.nom}`.trim()}
+              present={fichiers.has("signature_vendeur")} onChange={changerFichier} onErreur={onErreur}
+            />
+          )}
+          <label style={{ display: "flex", alignItems: "center", gap: 10, margin: "0 0 14px", fontSize: 14, cursor: "pointer" }}>
+            <input type="checkbox" style={{ width: 20, height: 20 }} checked={donnees.refus_signature} onChange={(ev) => maj((d) => ({ ...d, refus_signature: ev.target.checked }))} />
+            Le vendeur refuse de signer
+          </label>
+          {donnees.refus_signature && (
+            <div style={edl.carte}>
+              <label style={{ ...edl.label, marginBottom: 0 }}>Motif du refus *
+                <input style={edl.input} value={donnees.motif_refus} onChange={(ev) => maj((d) => ({ ...d, motif_refus: ev.target.value }))} />
+              </label>
+            </div>
+          )}
+          <ZoneSignature
+            edlId={edlId} cle="signature_agent" titre="Signature de l'agent commercial" nom={detail.agent_nom}
+            present={fichiers.has("signature_agent")} onChange={changerFichier} onErreur={onErreur}
+          />
+        </>
+      )}
+
+      <div style={{ display: "flex", gap: 10, marginTop: 18 }}>
+        {etape > 0 && <button type="button" style={{ ...edl.boutonDiscret, flex: 1 }} onClick={() => setEtape(etape - 1)}>Précédent</button>}
+        {etape < ETAPES_EDL.length - 1 && <button type="button" style={{ ...edl.bouton, flex: 2 }} onClick={() => { setEtape(etape + 1); window.scrollTo({ top: 0 }); }}>Suivant</button>}
+      </div>
+
+      {etape === ETAPES_EDL.length - 1 && (
+        <div style={{ ...edl.carte, marginTop: 14 }}>
+          {manquants.length > 0 ? (
+            <>
+              <strong style={{ fontSize: 14, color: "var(--negative)" }}>Il reste {manquants.length} élément{manquants.length > 1 ? "s" : ""} à compléter</strong>
+              <ul style={{ margin: "8px 0 0", paddingLeft: 18, fontSize: 13, lineHeight: 1.7 }}>
+                {manquants.slice(0, 12).map((m, i) => (
+                  <li key={i}>
+                    <button type="button" onClick={() => setEtape(m.etape)} style={{ background: "none", border: "none", padding: 0, color: "var(--text)", textDecoration: "underline", cursor: "pointer", fontSize: 13, fontFamily: "'Inter', sans-serif", textAlign: "left" }}>
+                      {m.texte}
+                    </button>
+                  </li>
+                ))}
+                {manquants.length > 12 && <li style={{ color: "var(--text-muted)" }}>… et {manquants.length - 12} autres</li>}
+              </ul>
+            </>
+          ) : (
+            <strong style={{ fontSize: 14, color: "var(--positive)" }}>Tout est complet : vous pouvez générer le PDF.</strong>
+          )}
+          <button
+            type="button"
+            data-action="terminer"
+            style={{ ...edl.bouton, width: "100%", marginTop: 14, opacity: manquants.length || validation ? 0.5 : 1 }}
+            disabled={manquants.length > 0 || validation}
+            onClick={terminer}
+          >
+            <ClipboardCheck size={18} /> {validation ? "Génération du PDF…" : "Terminer et générer le PDF"}
+          </button>
+          <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 10, lineHeight: 1.5 }}>
+            Une fois validé, les photos sont supprimées du serveur : le PDF est la seule trace, à télécharger ou partager tout de suite. Il reste disponible 7 jours.
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function EtatDesLieuxTermine({ detail, onQuitter, onErreur }) {
+  const lien = `/api/etats-des-lieux/${detail.id}/pdf`;
+  const nomFichier = `etat-des-lieux-${(detail.donnees.vehicule.plaque || detail.numero).replace(/[^A-Za-z0-9_-]/g, "")}.pdf`;
+  const partageDispo = typeof navigator !== "undefined" && !!navigator.share && !!navigator.canShare;
+
+  // Menu de partage du téléphone : l'agent choisit lui-même mail, Drive, WhatsApp, Fichiers…
+  const partager = async () => {
+    try {
+      const res = await fetch(lien, { credentials: "same-origin" });
+      if (!res.ok) throw new Error("PDF indisponible");
+      const fichier = new File([await res.blob()], nomFichier, { type: "application/pdf" });
+      if (navigator.canShare({ files: [fichier] })) {
+        await navigator.share({ files: [fichier], title: `État des lieux ${detail.numero}` });
+      } else {
+        window.open(lien, "_blank");
+      }
+    } catch (e) {
+      if (e.name !== "AbortError") onErreur(e.message);
+    }
+  };
+
+  return (
+    <div style={edl.conteneur}>
+      <button type="button" style={{ ...edl.boutonDiscret, padding: "8px 12px", fontSize: 13.5, marginBottom: 14 }} onClick={onQuitter}>← Mes états des lieux</button>
+      <div style={edl.carte}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+          <Check size={20} color="var(--positive)" />
+          <strong style={{ fontSize: 16 }}>État des lieux validé</strong>
+        </div>
+        <div style={{ fontSize: 13.5, color: "var(--text-muted)", marginBottom: 14 }}>
+          {detail.numero} · {detail.donnees.vehicule.marque_modele} {detail.donnees.vehicule.plaque} · {fmtDateHeureEdl(detail.termine_le)}
+        </div>
+        {detail.pdf_disponible ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {partageDispo && (
+              <button type="button" data-action="partager" style={edl.bouton} onClick={partager}><Share2 size={18} /> Partager / Enregistrer</button>
+            )}
+            <a href={`${lien}?telecharger=1`} download={nomFichier} style={{ ...(partageDispo ? edl.boutonDiscret : edl.bouton), textDecoration: "none" }}><Download size={18} /> Télécharger le PDF</a>
+            <a href={lien} target="_blank" rel="noreferrer" style={{ ...edl.boutonDiscret, textDecoration: "none" }}><FileText size={18} /> Ouvrir le PDF</a>
+          </div>
+        ) : (
+          <div style={{ fontSize: 13.5, color: "var(--text-muted)" }}>Le PDF n'est plus disponible.</div>
+        )}
+      </div>
+      <div style={{ ...edl.carte, borderColor: "var(--accent)", fontSize: 13, lineHeight: 1.5 }}>
+        <strong>Enregistrez-le maintenant.</strong> Les photos ont été supprimées du serveur et ce PDF en est la seule trace :
+        il sera lui aussi supprimé le {fmtJourEdl(detail.pdf_expire_le)}. Envoyez-le par e-mail ou enregistrez-le sur votre Drive.
+      </div>
+    </div>
+  );
+}
+
+function EtatDesLieuxEcran({ id, modele, onQuitter, onErreur }) {
+  const [detail, setDetail] = useState(null);
+  useEffect(() => {
+    api(`/api/etats-des-lieux/${id}`).then(setDetail).catch((e) => { onErreur(e.message); onQuitter(); });
+  }, [id]);
+  if (!detail) return <div style={styles.videEtat}>Chargement…</div>;
+  if (detail.statut === "termine") return <EtatDesLieuxTermine detail={detail} onQuitter={onQuitter} onErreur={onErreur} />;
+  return <EtatDesLieuxFormulaire detail={detail} modele={modele} onTermine={setDetail} onQuitter={onQuitter} onErreur={onErreur} />;
+}
+
+function EtatsDesLieux({ utilisateur, estAdmin, estAnimateur, entreprises, onErreur }) {
+  const [liste, setListe] = useState(null);
+  const [modele, setModele] = useState(null);
+  const [ouvert, setOuvert] = useState(null);
+  const [entrepriseNouvelle, setEntrepriseNouvelle] = useState("");
+  const [creation, setCreation] = useState(false);
+
+  const charger = useCallback(async () => {
+    try {
+      setListe(await api("/api/etats-des-lieux"));
+    } catch (e) {
+      onErreur(e.message);
+    }
+  }, [onErreur]);
+
+  useEffect(() => {
+    charger();
+    api("/api/etats-des-lieux/modele").then(setModele).catch((e) => onErreur(e.message));
+  }, []);
+
+  const creer = async () => {
+    setCreation(true);
+    try {
+      const nouveau = await api("/api/etats-des-lieux", { method: "POST", body: { entreprise_id: entrepriseNouvelle ? Number(entrepriseNouvelle) : undefined } });
+      setOuvert(nouveau.id);
+    } catch (e) {
+      onErreur(e.message);
+    } finally {
+      setCreation(false);
+    }
+  };
+
+  const supprimer = async (e) => {
+    if (!confirm(e.statut === "brouillon" ? "Supprimer ce brouillon et ses photos ?" : "Supprimer ce PDF du serveur ? Il ne pourra pas être récupéré.")) return;
+    try {
+      await api(`/api/etats-des-lieux/${e.id}`, { method: "DELETE" });
+      await charger();
+    } catch (err) {
+      onErreur(err.message);
+    }
+  };
+
+  const quitter = () => { setOuvert(null); charger(); };
+
+  if (ouvert && modele) return <EtatDesLieuxEcran id={ouvert} modele={modele} onQuitter={quitter} onErreur={onErreur} />;
+
+  return (
+    <div style={edl.conteneur}>
+      <div style={styles.sectionHeader}>
+        <h2 style={styles.sectionTitre}>États des lieux de réception</h2>
+      </div>
+      {!estAnimateur && (
+        <div style={edl.carte}>
+          {estAdmin && (
+            <label style={edl.label}>Entreprise concernée
+              <select style={edl.input} value={entrepriseNouvelle} onChange={(ev) => setEntrepriseNouvelle(ev.target.value)}>
+                <option value="">Choisir…</option>
+                {entreprises.map((e) => <option key={e.id} value={e.id}>{e.nom}</option>)}
+              </select>
+            </label>
+          )}
+          <button
+            type="button"
+            data-action="nouvel-edl"
+            style={{ ...edl.bouton, width: "100%", opacity: creation || !modele || (estAdmin && !entrepriseNouvelle) ? 0.5 : 1 }}
+            disabled={creation || !modele || (estAdmin && !entrepriseNouvelle)}
+            onClick={creer}
+          >
+            <Plus size={18} /> Nouvel état des lieux
+          </button>
+        </div>
+      )}
+      <div style={{ fontSize: 12, color: "var(--text-muted)", margin: "0 0 14px", lineHeight: 1.5 }}>
+        Les PDF sont supprimés du serveur 7 jours après leur validation, et les brouillons après 7 jours sans modification.
+      </div>
+      {liste === null && <div style={styles.videEtat}>Chargement…</div>}
+      {liste && liste.length === 0 && <div style={styles.videEtat}>Aucun état des lieux en cours.</div>}
+      {liste && liste.map((e) => (
+        <div key={e.id} style={edl.carte}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 600, fontSize: 15 }}>{e.plaque || "Plaque non renseignée"} {e.vehicule && <span style={{ fontWeight: 400, color: "var(--text-muted)" }}>· {e.vehicule}</span>}</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 3 }}>
+                {e.numero} · <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: e.entreprise_couleur }} /> {e.entreprise_nom} · {e.agent_nom}
+              </div>
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 2 }}>
+                {e.vendeur ? `Vendeur : ${e.vendeur} · ` : ""}{fmtDateHeureEdl(e.statut === "termine" ? e.termine_le : e.modifie_le)}
+              </div>
+            </div>
+            <span style={edl.puce(e.statut === "termine" ? "var(--positive)" : "var(--accent)")}>{e.statut === "termine" ? "Terminé" : "Brouillon"}</span>
+          </div>
+          <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+            {e.statut === "brouillon" && !estAnimateur && <button type="button" style={{ ...edl.bouton, padding: "9px 14px", fontSize: 14 }} onClick={() => setOuvert(e.id)}>Reprendre</button>}
+            {e.statut === "termine" && <button type="button" style={{ ...edl.bouton, padding: "9px 14px", fontSize: 14 }} onClick={() => setOuvert(e.id)}>Voir le PDF</button>}
+            {e.statut === "termine" && (
+              <span style={{ fontSize: 12, color: "var(--text-muted)", alignSelf: "center" }}>PDF supprimé le {fmtJourEdl(e.pdf_expire_le)}</span>
+            )}
+            {!estAnimateur && <button type="button" style={{ ...edl.boutonDiscret, padding: "9px 12px", fontSize: 14, marginLeft: "auto" }} onClick={() => supprimer(e)} aria-label="Supprimer"><Trash2 size={16} /></button>}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 const styles = {
   page: { minHeight: "100vh", background: "var(--bg)", color: "var(--text)", fontFamily: "'Inter', system-ui, sans-serif" },

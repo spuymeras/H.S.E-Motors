@@ -1,6 +1,8 @@
 import io
 import json
 import os
+import re
+import shutil
 import sqlite3
 import secrets
 import threading
@@ -18,6 +20,7 @@ from openpyxl.utils import get_column_letter
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
+import etat_des_lieux
 import google_avis
 
 try:
@@ -51,6 +54,8 @@ else:
         SECRET_KEY_PATH.write_text(secrets.token_hex(32))
     app.secret_key = SECRET_KEY_PATH.read_text().strip()
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
+# Photos d'états des lieux : déjà réduites par le téléphone, 8 Mo est une limite large.
+app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
 
 
 def parametre_email(nom):
@@ -218,6 +223,19 @@ CREATE TABLE IF NOT EXISTS charges_fixes (
     mois TEXT NOT NULL,
     nom TEXT NOT NULL,
     montant REAL NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS etats_des_lieux (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entreprise_id INTEGER NOT NULL,
+    utilisateur_id INTEGER NOT NULL,
+    agent_nom TEXT NOT NULL,
+    statut TEXT NOT NULL DEFAULT 'brouillon',
+    donnees TEXT NOT NULL DEFAULT '{}',
+    cree_le TEXT NOT NULL,
+    modifie_le TEXT NOT NULL,
+    termine_le TEXT,
+    pdf_expire_le TEXT
 );
 """
 
@@ -2378,6 +2396,356 @@ def export_excel_complet():
 @admin_required
 def export_excel_maj():
     return generer_export(seulement_nouveaux=True)
+
+
+# ---------- États des lieux de réception ----------
+#
+# Cycle de vie : un brouillon (données + photos sur le volume) est validé par un PDF. À la
+# validation, le PDF est écrit et les photos et signatures sont supprimées immédiatement. Le PDF
+# est la seule trace : l'agent le télécharge ou le partage depuis son téléphone, et il est
+# effacé du serveur 7 jours plus tard. Un brouillon abandonné disparaît aussi après 7 jours.
+
+EDL_DIR = DATA_DIR / "etats_des_lieux"
+EDL_CONSERVATION_JOURS = 7
+EDL_PDF_NOM = "etat-des-lieux.pdf"
+EDL_MAX_FICHIERS = 60
+
+
+def _maintenant_iso():
+    return datetime.utcnow().isoformat(timespec="seconds")
+
+
+def _numero_edl(edl_id):
+    return f"EDL-{edl_id:05d}"
+
+
+def _dossier_edl(edl_id):
+    return EDL_DIR / str(edl_id)
+
+
+def _chemin_fichier_edl(edl_id, cle):
+    extension = "png" if etat_des_lieux.est_signature(cle) else "jpg"
+    return _dossier_edl(edl_id) / f"{cle}.{extension}"
+
+
+def _fichiers_edl(edl_id):
+    """Clés des photos et signatures actuellement stockées pour cet état des lieux."""
+    dossier = _dossier_edl(edl_id)
+    if not dossier.is_dir():
+        return set()
+    return {f.stem for f in dossier.iterdir() if f.suffix in (".jpg", ".png")}
+
+
+def _supprimer_fichiers_edl(edl_id, garder_pdf=False):
+    dossier = _dossier_edl(edl_id)
+    if not dossier.is_dir():
+        return
+    for f in dossier.iterdir():
+        if garder_pdf and f.name == EDL_PDF_NOM:
+            continue
+        f.unlink(missing_ok=True)
+    if not garder_pdf:
+        shutil.rmtree(dossier, ignore_errors=True)
+
+
+def purger_etats_des_lieux(db):
+    """Supprime les brouillons abandonnés et les PDF arrivés à échéance (7 jours)."""
+    limite_brouillon = (datetime.utcnow() - timedelta(days=EDL_CONSERVATION_JOURS)).isoformat(timespec="seconds")
+    perimes = db.execute(
+        "SELECT id FROM etats_des_lieux WHERE (statut = 'brouillon' AND modifie_le < ?) "
+        "OR (statut = 'termine' AND pdf_expire_le < ?)",
+        (limite_brouillon, _maintenant_iso()),
+    ).fetchall()
+    for r in perimes:
+        _supprimer_fichiers_edl(r["id"])
+        db.execute("DELETE FROM etats_des_lieux WHERE id = ?", (r["id"],))
+    if perimes:
+        db.commit()
+
+
+def _edl_lisible(row, user):
+    if user["role"] in ("admin", "admin_secondaire", "animateur"):
+        return True
+    return row["utilisateur_id"] == user["id"]
+
+
+def _edl_modifiable(row, user):
+    if user["role"] == "animateur":
+        return False
+    return _edl_lisible(row, user)
+
+
+def _charger_edl(edl_id, ecriture=False):
+    """Renvoie (ligne, None) ou (None, réponse d'erreur)."""
+    db = get_db()
+    row = db.execute("SELECT * FROM etats_des_lieux WHERE id = ?", (edl_id,)).fetchone()
+    if row is None:
+        return None, (jsonify(error="État des lieux introuvable (peut-être supprimé après 7 jours)"), 404)
+    autorise = _edl_modifiable(row, g.user) if ecriture else _edl_lisible(row, g.user)
+    if not autorise:
+        return None, (jsonify(error="Accès refusé"), 403)
+    return row, None
+
+
+def _edl_resume(row, db, entreprises_par_id):
+    donnees = json.loads(row["donnees"] or "{}")
+    vehicule = donnees.get("vehicule", {})
+    vendeur = donnees.get("vendeur", {})
+    entreprise = entreprises_par_id.get(row["entreprise_id"])
+    pdf = _dossier_edl(row["id"]) / EDL_PDF_NOM
+    return {
+        "id": row["id"],
+        "numero": _numero_edl(row["id"]),
+        "statut": row["statut"],
+        "entreprise_id": row["entreprise_id"],
+        "entreprise_nom": entreprise["nom"] if entreprise else "",
+        "entreprise_couleur": entreprise["couleur"] if entreprise else "#8B93A1",
+        "agent_nom": row["agent_nom"],
+        "plaque": vehicule.get("plaque", ""),
+        "vehicule": vehicule.get("marque_modele", ""),
+        "vendeur": f"{vendeur.get('prenom', '')} {vendeur.get('nom', '')}".strip(),
+        "cree_le": row["cree_le"],
+        "modifie_le": row["modifie_le"],
+        "termine_le": row["termine_le"],
+        "pdf_expire_le": row["pdf_expire_le"],
+        "pdf_disponible": row["statut"] == "termine" and pdf.exists(),
+    }
+
+
+def _edl_detail(row, db):
+    entreprises = {e["id"]: e for e in db.execute("SELECT * FROM entreprises").fetchall()}
+    resume = _edl_resume(row, db, entreprises)
+    resume["donnees"] = etat_des_lieux.nettoyer_donnees(json.loads(row["donnees"] or "{}"))
+    resume["fichiers"] = sorted(_fichiers_edl(row["id"]))
+    return resume
+
+
+@app.get("/api/etats-des-lieux/modele")
+@login_required
+def modele_etat_des_lieux():
+    return jsonify(etat_des_lieux.modele())
+
+
+@app.get("/api/etats-des-lieux")
+@login_required
+def lister_etats_des_lieux():
+    db = get_db()
+    purger_etats_des_lieux(db)
+    if g.user["role"] in ("admin", "admin_secondaire", "animateur"):
+        rows = db.execute("SELECT * FROM etats_des_lieux ORDER BY modifie_le DESC").fetchall()
+    else:
+        rows = db.execute(
+            "SELECT * FROM etats_des_lieux WHERE utilisateur_id = ? ORDER BY modifie_le DESC", (g.user["id"],)
+        ).fetchall()
+    entreprises = {e["id"]: e for e in db.execute("SELECT * FROM entreprises").fetchall()}
+    return jsonify([_edl_resume(r, db, entreprises) for r in rows])
+
+
+@app.post("/api/etats-des-lieux")
+@ecriture_requise
+def creer_etat_des_lieux():
+    db = get_db()
+    data = request.get_json(silent=True) or {}
+    user = g.user
+    if user["role"] == "commercial":
+        com = db.execute("SELECT * FROM commerciaux WHERE id = ?", (user["commercial_id"],)).fetchone()
+        entreprise_id, agent_nom = com["entreprise_id"], com["nom"]
+    else:
+        try:
+            entreprise_id = int(data.get("entreprise_id"))
+        except (TypeError, ValueError):
+            return jsonify(error="Choisissez l'entreprise concernée"), 400
+        if not db.execute("SELECT 1 FROM entreprises WHERE id = ?", (entreprise_id,)).fetchone():
+            return jsonify(error="Entreprise introuvable"), 404
+        agent_nom = user["nom"] or user["identifiant"]
+    maintenant = _maintenant_iso()
+    cur = db.execute(
+        "INSERT INTO etats_des_lieux (entreprise_id, utilisateur_id, agent_nom, donnees, cree_le, modifie_le) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (entreprise_id, user["id"], agent_nom, json.dumps(etat_des_lieux.donnees_vides(), ensure_ascii=False),
+         maintenant, maintenant),
+    )
+    db.commit()
+    row = db.execute("SELECT * FROM etats_des_lieux WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return jsonify(_edl_detail(row, db)), 201
+
+
+@app.get("/api/etats-des-lieux/<int:edl_id>")
+@login_required
+def lire_etat_des_lieux(edl_id):
+    row, erreur = _charger_edl(edl_id)
+    if erreur:
+        return erreur
+    return jsonify(_edl_detail(row, get_db()))
+
+
+@app.put("/api/etats-des-lieux/<int:edl_id>")
+@ecriture_requise
+def enregistrer_etat_des_lieux(edl_id):
+    """Sauvegarde automatique du brouillon (appelée à chaque modification du formulaire)."""
+    row, erreur = _charger_edl(edl_id, ecriture=True)
+    if erreur:
+        return erreur
+    if row["statut"] != "brouillon":
+        return jsonify(error="Cet état des lieux est déjà validé"), 409
+    data = request.get_json(silent=True) or {}
+    donnees = etat_des_lieux.nettoyer_donnees(data.get("donnees"))
+    db = get_db()
+    db.execute(
+        "UPDATE etats_des_lieux SET donnees = ?, modifie_le = ? WHERE id = ?",
+        (json.dumps(donnees, ensure_ascii=False), _maintenant_iso(), edl_id),
+    )
+    db.commit()
+    # Un dégât retiré du formulaire emporte sa photo.
+    gardes = {f"degat_{d['id']}" for d in donnees["degats"]}
+    for cle in _fichiers_edl(edl_id):
+        if cle.startswith("degat_") and cle not in gardes:
+            _chemin_fichier_edl(edl_id, cle).unlink(missing_ok=True)
+    return jsonify(ok=True)
+
+
+@app.put("/api/etats-des-lieux/<int:edl_id>/fichiers/<cle>")
+@ecriture_requise
+def deposer_fichier_etat_des_lieux(edl_id, cle):
+    row, erreur = _charger_edl(edl_id, ecriture=True)
+    if erreur:
+        return erreur
+    if row["statut"] != "brouillon":
+        return jsonify(error="Cet état des lieux est déjà validé"), 409
+    if not etat_des_lieux.cle_fichier_valide(cle):
+        return jsonify(error="Emplacement de photo inconnu"), 400
+    if cle not in _fichiers_edl(edl_id) and len(_fichiers_edl(edl_id)) >= EDL_MAX_FICHIERS:
+        return jsonify(error="Trop de photos pour cet état des lieux"), 400
+    octets = request.get_data()
+    if not octets:
+        return jsonify(error="Fichier vide"), 400
+    try:
+        if etat_des_lieux.est_signature(cle):
+            traite = etat_des_lieux.traiter_signature(octets)
+        else:
+            traite = etat_des_lieux.traiter_photo(octets)
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+
+    chemin = _chemin_fichier_edl(edl_id, cle)
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    temporaire = chemin.with_name(f".{chemin.name}.{secrets.token_hex(4)}.tmp")
+    temporaire.write_bytes(traite)
+    temporaire.replace(chemin)
+    db = get_db()
+    db.execute("UPDATE etats_des_lieux SET modifie_le = ? WHERE id = ?", (_maintenant_iso(), edl_id))
+    db.commit()
+    return jsonify(ok=True, cle=cle, taille=len(traite))
+
+
+@app.get("/api/etats-des-lieux/<int:edl_id>/fichiers/<cle>")
+@login_required
+def lire_fichier_etat_des_lieux(edl_id, cle):
+    row, erreur = _charger_edl(edl_id)
+    if erreur:
+        return erreur
+    if not etat_des_lieux.cle_fichier_valide(cle):
+        return jsonify(error="Emplacement de photo inconnu"), 400
+    chemin = _chemin_fichier_edl(edl_id, cle)
+    if not chemin.exists():
+        return jsonify(error="Photo absente"), 404
+    type_mime = "image/png" if etat_des_lieux.est_signature(cle) else "image/jpeg"
+    reponse = Response(chemin.read_bytes(), mimetype=type_mime)
+    reponse.headers["Cache-Control"] = "private, no-store"
+    return reponse
+
+
+@app.delete("/api/etats-des-lieux/<int:edl_id>/fichiers/<cle>")
+@ecriture_requise
+def supprimer_fichier_etat_des_lieux(edl_id, cle):
+    row, erreur = _charger_edl(edl_id, ecriture=True)
+    if erreur:
+        return erreur
+    if row["statut"] != "brouillon":
+        return jsonify(error="Cet état des lieux est déjà validé"), 409
+    if not etat_des_lieux.cle_fichier_valide(cle):
+        return jsonify(error="Emplacement de photo inconnu"), 400
+    _chemin_fichier_edl(edl_id, cle).unlink(missing_ok=True)
+    return jsonify(ok=True)
+
+
+@app.post("/api/etats-des-lieux/<int:edl_id>/terminer")
+@ecriture_requise
+def terminer_etat_des_lieux(edl_id):
+    row, erreur = _charger_edl(edl_id, ecriture=True)
+    if erreur:
+        return erreur
+    if row["statut"] != "brouillon":
+        return jsonify(error="Cet état des lieux est déjà validé"), 409
+    db = get_db()
+
+    donnees = etat_des_lieux.nettoyer_donnees(json.loads(row["donnees"] or "{}"))
+    presents = _fichiers_edl(edl_id)
+    manquants = etat_des_lieux.elements_manquants(donnees, presents)
+    if manquants:
+        return jsonify(error="L'état des lieux n'est pas complet", manquants=manquants), 400
+
+    entreprise = db.execute("SELECT * FROM entreprises WHERE id = ?", (row["entreprise_id"],)).fetchone()
+    fichiers = {cle: _chemin_fichier_edl(edl_id, cle).read_bytes() for cle in presents}
+    maintenant = _maintenant_iso()
+    meta = {
+        "numero": _numero_edl(edl_id),
+        "entreprise_nom": entreprise["nom"],
+        "entreprise_couleur": entreprise["couleur"],
+        "agent_nom": row["agent_nom"],
+        "cree_le": row["cree_le"],
+        "termine_le": maintenant,
+    }
+    try:
+        pdf = etat_des_lieux.generer_pdf(meta, donnees, fichiers)
+    except Exception as e:
+        app.logger.exception("Échec de génération du PDF d'état des lieux %s", edl_id)
+        return jsonify(error=f"Impossible de générer le PDF : {e}"), 500
+
+    chemin_pdf = _dossier_edl(edl_id) / EDL_PDF_NOM
+    chemin_pdf.write_bytes(pdf)
+    # Le PDF contient tout : les photos et signatures sont supprimées tout de suite.
+    _supprimer_fichiers_edl(edl_id, garder_pdf=True)
+    expire = (datetime.utcnow() + timedelta(days=EDL_CONSERVATION_JOURS)).isoformat(timespec="seconds")
+    db.execute(
+        "UPDATE etats_des_lieux SET statut = 'termine', termine_le = ?, modifie_le = ?, pdf_expire_le = ? WHERE id = ?",
+        (maintenant, maintenant, expire, edl_id),
+    )
+    db.commit()
+
+    row = db.execute("SELECT * FROM etats_des_lieux WHERE id = ?", (edl_id,)).fetchone()
+    return jsonify(_edl_detail(row, db))
+
+
+@app.get("/api/etats-des-lieux/<int:edl_id>/pdf")
+@login_required
+def telecharger_pdf_etat_des_lieux(edl_id):
+    row, erreur = _charger_edl(edl_id)
+    if erreur:
+        return erreur
+    chemin = _dossier_edl(edl_id) / EDL_PDF_NOM
+    if row["statut"] != "termine" or not chemin.exists():
+        return jsonify(error="PDF indisponible"), 404
+    plaque = json.loads(row["donnees"] or "{}").get("vehicule", {}).get("plaque", "")
+    nom = re.sub(r"[^A-Za-z0-9_-]", "", plaque) or _numero_edl(edl_id)
+    reponse = Response(chemin.read_bytes(), mimetype="application/pdf")
+    mode = "attachment" if request.args.get("telecharger") else "inline"
+    reponse.headers["Content-Disposition"] = f'{mode}; filename="etat-des-lieux-{nom}.pdf"'
+    reponse.headers["Cache-Control"] = "private, no-store"
+    return reponse
+
+
+@app.delete("/api/etats-des-lieux/<int:edl_id>")
+@ecriture_requise
+def supprimer_etat_des_lieux(edl_id):
+    row, erreur = _charger_edl(edl_id, ecriture=True)
+    if erreur:
+        return erreur
+    _supprimer_fichiers_edl(edl_id)
+    db = get_db()
+    db.execute("DELETE FROM etats_des_lieux WHERE id = ?", (edl_id,))
+    db.commit()
+    return jsonify(ok=True)
 
 
 # ---------- Frontend ----------

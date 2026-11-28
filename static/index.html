@@ -3675,6 +3675,7 @@ function ModalEntreprise({ entreprise, onFermer, onValider }) {
   const [nom, setNom] = useState(entreprise.nom || "");
   const [couleur, setCouleur] = useState(entreprise.couleur || "#4FD1C5");
   const [objectif, setObjectif] = useState(entreprise.objectif_ca_ht_brut ?? "");
+  const [adresse, setAdresse] = useState(entreprise.adresse || "");
   const valide = nom.trim() !== "";
 
   return (
@@ -3688,6 +3689,11 @@ function ModalEntreprise({ entreprise, onFermer, onValider }) {
         <label style={styles.champLabel}>
           Nom
           <input style={styles.input} value={nom} onChange={(e) => setNom(e.target.value)} placeholder="Nom de l'entreprise" />
+        </label>
+
+        <label style={styles.champLabel}>
+          Adresse (en-tête des états des lieux)
+          <input style={styles.input} value={adresse} onChange={(e) => setAdresse(e.target.value)} placeholder="20 rue des Saules, 44800 Saint-Herblain" />
         </label>
 
         <label style={styles.champLabel}>
@@ -3717,7 +3723,7 @@ function ModalEntreprise({ entreprise, onFermer, onValider }) {
           disabled={!valide}
           onClick={() =>
             valide &&
-            onValider({ id: entreprise.id, nom, couleur, objectif_ca_ht_brut: objectif === "" ? null : Number(objectif) })
+            onValider({ id: entreprise.id, nom, adresse, couleur, objectif_ca_ht_brut: objectif === "" ? null : Number(objectif) })
           }
         >
           {estEdition ? "Enregistrer les modifications" : "Créer l'entreprise"}

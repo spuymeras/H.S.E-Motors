@@ -9,6 +9,7 @@ import io
 import json
 import re
 from datetime import datetime
+from pathlib import Path
 
 from PIL import Image, ImageOps
 from reportlab.lib import colors
@@ -17,10 +18,13 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import cm
 from reportlab.platypus import (
+    BaseDocTemplate,
+    Frame,
+    HRFlowable,
     Image as RLImage,
     KeepTogether,
+    PageTemplate,
     Paragraph,
-    SimpleDocTemplate,
     Spacer,
     Table,
     TableStyle,
@@ -38,6 +42,20 @@ except Exception:  # pragma: no cover - tzdata absent
 PHOTO_COTE_MAX = 1600
 PHOTO_PDF_COTE_MAX = 1000
 Image.MAX_IMAGE_PIXELS = 60_000_000
+
+# Identité visuelle des documents : toutes les agences sont des Transakauto, avec le même rose.
+MARQUE = "Transakauto"
+ROSE = "#ED028C"
+ROSE_PALE = "#FDE6F3"
+NOIR_BANDEAU = "#000002"  # même teinte que le fond du logo, pour qu'il s'y fonde
+LOGO_PATH = Path(__file__).resolve().parent / "etat_des_lieux_logo.png"
+
+
+def nom_agence(nom):
+    """« Nantes Nord » -> « Transakauto Nantes Nord » (sans doubler le préfixe s'il y est déjà)."""
+    nom = (nom or "").strip()
+    return nom if nom.lower().startswith(MARQUE.lower()) else f"{MARQUE} {nom}".strip()
+
 
 OUI_NON = ["Oui", "Non", "Sans objet"]
 
@@ -328,16 +346,21 @@ def empreinte(donnees, fichiers):
 
 
 def generer_pdf(meta, donnees, fichiers):
-    """meta : numero, entreprise_nom, entreprise_couleur, agent_nom, cree_le, termine_le.
+    """meta : numero, entreprise_nom, entreprise_adresse, agent_nom, cree_le, termine_le.
     fichiers : {cle: octets} (photos JPEG et signatures PNG déjà traitées)."""
-    couleur = _couleur(meta["entreprise_couleur"])
+    couleur = colors.HexColor(ROSE)
     gris = colors.HexColor("#555555")
-    clair = colors.HexColor("#f2f3f5")
+    clair = colors.HexColor(ROSE_PALE)
     trait = colors.HexColor("#d5d8de")
+    noir = colors.HexColor(NOIR_BANDEAU)
+    agence = nom_agence(meta["entreprise_nom"])
+    adresse = (meta.get("entreprise_adresse") or "").strip()
 
-    st_titre = ParagraphStyle("titre", fontName="Helvetica-Bold", fontSize=15, textColor=colors.white, leading=18)
-    st_sous = ParagraphStyle("sous", fontName="Helvetica", fontSize=9, textColor=colors.white, leading=12)
-    st_h = ParagraphStyle("h", fontName="Helvetica-Bold", fontSize=11, textColor=couleur, spaceBefore=12, spaceAfter=5)
+    st_agence = ParagraphStyle("agence", fontName="Helvetica-Bold", fontSize=20, textColor=colors.white, leading=23, alignment=2)
+    st_adresse = ParagraphStyle("adresse", fontName="Helvetica", fontSize=8.5, textColor=colors.HexColor("#d9d9de"), leading=11, alignment=2)
+    st_titre = ParagraphStyle("titre", fontName="Helvetica-Bold", fontSize=13, textColor=colors.HexColor("#111111"), leading=16)
+    st_meta = ParagraphStyle("meta", fontName="Helvetica", fontSize=8.5, textColor=colors.HexColor("#555555"), leading=11, alignment=2)
+    st_h = ParagraphStyle("h", fontName="Helvetica-Bold", fontSize=11, textColor=couleur, spaceBefore=12, spaceAfter=2)
     st_txt = ParagraphStyle("txt", fontName="Helvetica", fontSize=8.5, leading=11)
     st_gras = ParagraphStyle("gras", parent=st_txt, fontName="Helvetica-Bold")
     st_leg = ParagraphStyle("leg", parent=st_txt, fontSize=7.5, textColor=gris, alignment=TA_CENTER)
@@ -347,26 +370,42 @@ def generer_pdf(meta, donnees, fichiers):
         texte = str(texte or "—").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         return Paragraph(texte, style)
 
+    def titre_section(texte):
+        return [Paragraph(texte, st_h), HRFlowable(width="100%", thickness=0.9, color=couleur, spaceAfter=5)]
+
     largeur = A4[0] - 3 * cm
     histoire = []
 
-    # En-tête aux couleurs de l'entreprise
-    entete = Table(
-        [[
-            [Paragraph("État des lieux de réception du véhicule", st_titre),
-             Paragraph(meta["entreprise_nom"], st_sous)],
-            [Paragraph(f"N° {meta['numero']}", ParagraphStyle("d", parent=st_sous, alignment=2)),
-             Paragraph(f"Établi le {_heure_paris(meta['termine_le'])}", ParagraphStyle("d2", parent=st_sous, alignment=2))],
-        ]],
-        colWidths=[largeur * 0.68, largeur * 0.32],
-    )
+    # Bandeau noir : logo Transakauto à gauche, « Transakauto <agence> » en grand et adresse à droite
+    logo = None
+    if LOGO_PATH.exists():
+        with Image.open(LOGO_PATH) as img:
+            lw, lh = img.size
+        logo = RLImage(str(LOGO_PATH), width=6.2 * cm, height=6.2 * cm * lh / lw)
+    bloc_agence = [p(agence, st_agence)]
+    if adresse:
+        bloc_agence.append(p(adresse, st_adresse))
+    entete = Table([[logo or "", bloc_agence]], colWidths=[largeur * 0.38, largeur * 0.62])
     entete.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), couleur),
+        ("BACKGROUND", (0, 0), (-1, -1), noir),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 12), ("RIGHTPADDING", (0, 0), (-1, -1), 12),
-        ("TOPPADDING", (0, 0), (-1, -1), 12), ("BOTTOMPADDING", (0, 0), (-1, -1), 12),
+        ("LEFTPADDING", (0, 0), (-1, -1), 14), ("RIGHTPADDING", (0, 0), (-1, -1), 14),
+        ("TOPPADDING", (0, 0), (-1, -1), 14), ("BOTTOMPADDING", (0, 0), (-1, -1), 14),
+        ("LINEBELOW", (0, 0), (-1, -1), 4, couleur),
     ]))
     histoire.append(entete)
+    histoire.append(Spacer(1, 10))
+
+    titre = Table(
+        [[p("ÉTAT DES LIEUX DE RÉCEPTION DU VÉHICULE", st_titre),
+          [p(f"N° {meta['numero']}", st_meta), p(f"Établi le {_heure_paris(meta['termine_le'])}", st_meta)]]],
+        colWidths=[largeur * 0.62, largeur * 0.38],
+    )
+    titre.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    histoire.append(titre)
 
     def grille(lignes, colonnes_largeurs):
         t = Table(lignes, colWidths=colonnes_largeurs)
@@ -380,7 +419,7 @@ def generer_pdf(meta, donnees, fichiers):
 
     # Identification
     v, ven = donnees["vehicule"], donnees["vendeur"]
-    histoire.append(Paragraph("Identification", st_h))
+    histoire.extend(titre_section("Identification"))
     l4 = [largeur * 0.17, largeur * 0.33, largeur * 0.17, largeur * 0.33]
     ident = grille([
         [p("Plaque", st_gras), p(v["plaque"]), p("Marque et modèle", st_gras), p(v["marque_modele"])],
@@ -392,7 +431,7 @@ def generer_pdf(meta, donnees, fichiers):
 
     # Contrôles : deux colonnes de libellé/réponse pour tenir sur peu de pages
     for section in SECTIONS:
-        histoire.append(Paragraph(section["titre"], st_h))
+        histoire.extend(titre_section(section["titre"]))
         cellules = []
         for item in section["items"]:
             reponse = donnees["controles"].get(item["id"], "")
@@ -408,7 +447,7 @@ def generer_pdf(meta, donnees, fichiers):
         histoire.append(t)
 
     # Dégâts
-    histoire.append(Paragraph("Dégâts constatés", st_h))
+    histoire.extend(titre_section("Dégâts constatés"))
     if donnees["degats"]:
         lignes = [[p("Zone", st_gras), p("Type", st_gras), p("Commentaire", st_gras), p("Photo", st_gras)]]
         for d in donnees["degats"]:
@@ -422,11 +461,10 @@ def generer_pdf(meta, donnees, fichiers):
         histoire.append(p("Aucun dégât constaté."))
 
     if donnees["remarques"]:
-        histoire.append(Paragraph("Remarques", st_h))
+        histoire.extend(titre_section("Remarques"))
         histoire.append(p(donnees["remarques"]))
 
     # Photos
-    histoire.append(Paragraph("Photographies", st_h))
     photos = [(c, l) for c, l in PHOTOS_OBLIGATOIRES + PHOTOS_FACULTATIVES if c in fichiers]
     largeur_cellule = largeur / 3
     rangee = []
@@ -441,16 +479,17 @@ def generer_pdf(meta, donnees, fichiers):
         while len(rangee) < 3:
             rangee.append("")
         lignes_photos.append(rangee)
-    for rangee in lignes_photos:
+    for numero_rangee, rangee in enumerate(lignes_photos):
         t = Table([rangee], colWidths=[largeur_cellule] * 3)
         t.setStyle(TableStyle([
             ("VALIGN", (0, 0), (-1, -1), "TOP"), ("ALIGN", (0, 0), (-1, -1), "CENTER"),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
         ]))
-        histoire.append(KeepTogether([t]))
+        # Le titre « Photographies » reste solidaire de la première rangée (jamais seul en bas de page).
+        histoire.append(KeepTogether((titre_section("Photographies") if numero_rangee == 0 else []) + [t]))
 
     # Mention et signatures
-    bloc_signatures = [Paragraph("Validation", st_h), Paragraph(MENTION, st_petit), Spacer(1, 8)]
+    bloc_signatures = [*titre_section("Validation"), Paragraph(MENTION, st_petit), Spacer(1, 8)]
 
     def cellule_signature(titre, nom, cle, refus=False):
         contenu = [Paragraph(titre, st_gras), Paragraph(nom or "—", st_txt), Spacer(1, 4)]
@@ -486,16 +525,27 @@ def generer_pdf(meta, donnees, fichiers):
 
     def pied(canvas, doc):
         canvas.saveState()
-        canvas.setFont("Helvetica", 7)
+        canvas.setStrokeColor(couleur)
+        canvas.setLineWidth(1.2)
+        canvas.line(1.5 * cm, 1.35 * cm, A4[0] - 1.5 * cm, 1.35 * cm)
+        canvas.setFont("Helvetica-Bold", 7.5)
+        canvas.setFillColor(colors.HexColor("#222222"))
+        canvas.drawString(1.5 * cm, 0.95 * cm, agence + (f" — {adresse}" if adresse else ""))
+        canvas.setFont("Helvetica", 6.5)
         canvas.setFillColor(gris)
-        canvas.drawString(1.5 * cm, 0.9 * cm, f"{meta['entreprise_nom']} — État des lieux {meta['numero']} — Empreinte {marque_empreinte}")
-        canvas.drawRightString(A4[0] - 1.5 * cm, 0.9 * cm, f"Page {doc.page}")
+        canvas.drawString(1.5 * cm, 0.55 * cm, f"État des lieux {meta['numero']} — Empreinte {marque_empreinte}")
+        canvas.setFont("Helvetica", 7.5)
+        canvas.drawRightString(A4[0] - 1.5 * cm, 0.95 * cm, f"Page {doc.page}")
         canvas.restoreState()
 
     sortie = io.BytesIO()
-    doc = SimpleDocTemplate(
+    doc = BaseDocTemplate(
         sortie, pagesize=A4, leftMargin=1.5 * cm, rightMargin=1.5 * cm, topMargin=1.5 * cm, bottomMargin=1.6 * cm,
-        title=f"État des lieux {meta['numero']}", author=meta["entreprise_nom"],
+        title=f"État des lieux {meta['numero']}", author=agence,
     )
-    doc.build(histoire, onFirstPage=pied, onLaterPages=pied)
+    # Cadre sans marge interne : titres, tableaux et textes partagent exactement le même alignement.
+    cadre = Frame(doc.leftMargin, doc.bottomMargin, doc.width, doc.height, id="page",
+                  leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
+    doc.addPageTemplates([PageTemplate(id="page", frames=[cadre], onPage=pied)])
+    doc.build(histoire)
     return sortie.getvalue()

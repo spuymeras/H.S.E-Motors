@@ -275,6 +275,9 @@ def migrer_db(db):
         db.execute("ALTER TABLE entreprises ADD COLUMN note_google REAL")
     if "nb_avis_google" not in colonnes_entreprises:
         db.execute("ALTER TABLE entreprises ADD COLUMN nb_avis_google INTEGER")
+    # Adresse de l'agence, imprimée en en-tête des états des lieux.
+    if "adresse" not in colonnes_entreprises:
+        db.execute("ALTER TABLE entreprises ADD COLUMN adresse TEXT")
 
     colonnes_utilisateurs = {row["name"] for row in db.execute("PRAGMA table_info(utilisateurs)")}
     if "nom" not in colonnes_utilisateurs:
@@ -884,6 +887,7 @@ def entreprise_dict(row, db):
         "pourcentage_atteinte": pourcentage_atteinte,
         "note_google": row["note_google"],
         "nb_avis_google": row["nb_avis_google"],
+        "adresse": row["adresse"] or "",
     }
 
 
@@ -947,8 +951,10 @@ def create_entreprise():
     count = db.execute("SELECT COUNT(*) FROM entreprises").fetchone()[0]
     if count >= 5:
         return jsonify(error="Limite de 5 entreprises atteinte"), 400
+    adresse = (data.get("adresse") or "").strip()[:200]
     cur = db.execute(
-        "INSERT INTO entreprises (nom, couleur, objectif_ca_ht_brut) VALUES (?, ?, ?)", (nom, couleur, objectif)
+        "INSERT INTO entreprises (nom, couleur, objectif_ca_ht_brut, adresse) VALUES (?, ?, ?, ?)",
+        (nom, couleur, objectif, adresse or None),
     )
     db.commit()
     row = db.execute("SELECT * FROM entreprises WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -976,9 +982,11 @@ def update_entreprise(entreprise_id):
     else:
         objectif = row["objectif_ca_ht_brut"]
 
+    adresse = (data.get("adresse") if "adresse" in data else row["adresse"]) or ""
+    adresse = adresse.strip()[:200]
     db.execute(
-        "UPDATE entreprises SET nom = ?, couleur = ?, objectif_ca_ht_brut = ? WHERE id = ?",
-        (nom, couleur, objectif, entreprise_id),
+        "UPDATE entreprises SET nom = ?, couleur = ?, objectif_ca_ht_brut = ?, adresse = ? WHERE id = ?",
+        (nom, couleur, objectif, adresse or None, entreprise_id),
     )
     db.commit()
     row = db.execute("SELECT * FROM entreprises WHERE id = ?", (entreprise_id,)).fetchone()
@@ -2691,7 +2699,7 @@ def terminer_etat_des_lieux(edl_id):
     meta = {
         "numero": _numero_edl(edl_id),
         "entreprise_nom": entreprise["nom"],
-        "entreprise_couleur": entreprise["couleur"],
+        "entreprise_adresse": entreprise["adresse"] or "",
         "agent_nom": row["agent_nom"],
         "cree_le": row["cree_le"],
         "termine_le": maintenant,

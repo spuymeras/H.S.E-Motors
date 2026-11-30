@@ -63,6 +63,74 @@
   /* Tableaux lisibles sur téléphone : sur grand écran le tableau défile à l'horizontale ;
      sur téléphone, chaque ligne devient une carte (libellé au-dessus de la valeur). */
   .col-commentaire { min-width: 200px; }
+
+  /* Coque de l'application : menu latéral fixe à gauche, contenu à droite.
+     Sous 900 px, le menu devient un tiroir qui s'ouvre avec le bouton ☰. */
+  .coque { display: flex; min-height: 100vh; }
+  .coque-principale { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  /* Largeur imposée : sans ça, la marge auto du contenu le ferait épouser la largeur d'un tableau large. */
+  .corps-page { width: 100%; box-sizing: border-box; }
+  .menu-lateral {
+    width: 248px; flex-shrink: 0; position: sticky; top: 0; align-self: flex-start; height: 100vh;
+    display: flex; flex-direction: column; background: var(--surface); border-right: 1px solid var(--border); z-index: 30;
+  }
+  .menu-marque { display: flex; align-items: center; gap: 10px; padding: 20px 22px 18px; }
+  .menu-marque img { height: 26px; width: auto; display: block; }
+  .menu-marque span { font-family: 'Space Grotesk', sans-serif; font-size: 17px; font-weight: 600; flex: 1; }
+  .menu-fermer-mobile { display: none; background: transparent; border: none; color: var(--text-muted); cursor: pointer; padding: 6px; }
+  .menu-nav { flex: 1; overflow-y: auto; padding: 6px 12px 12px; display: flex; flex-direction: column; gap: 3px; }
+  .menu-item {
+    position: relative; display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 14px; border: none;
+    background: transparent; color: var(--text-muted); font: 500 14px 'Inter', sans-serif; text-align: left;
+    border-radius: 10px; cursor: pointer; transition: background 0.12s, color 0.12s;
+  }
+  .menu-item svg { flex-shrink: 0; }
+  .menu-item:hover { background: var(--surface-2); color: var(--text); }
+  .menu-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .menu-item[aria-current="page"] { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text); font-weight: 600; }
+  .menu-item[aria-current="page"] svg { color: var(--accent); }
+  .menu-item[aria-current="page"]::before {
+    content: ""; position: absolute; left: -12px; top: 9px; bottom: 9px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent);
+  }
+  .menu-utilisateur { padding: 14px 16px 18px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+  .menu-utilisateur-nom { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+  .menu-utilisateur-role {
+    align-self: flex-start; font-size: 11.5px; padding: 3px 10px; border-radius: 20px; font-weight: 500;
+    background: color-mix(in srgb, var(--positive) 13%, transparent); color: var(--positive);
+  }
+  .menu-deconnexion {
+    display: flex; align-items: center; justify-content: center; gap: 8px; padding: 9px 12px; background: transparent;
+    border: 1px solid var(--border); border-radius: 8px; color: var(--text-muted); cursor: pointer; font: 500 13px 'Inter', sans-serif;
+  }
+  .menu-deconnexion:hover { color: var(--text); border-color: var(--border-strong); }
+  .menu-fond { display: none; }
+  .barre-haute {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 28px;
+    border-bottom: 1px solid var(--border);
+  }
+  .barre-haute-gauche { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .barre-titre { margin: 0; font-family: 'Space Grotesk', sans-serif; font-size: 22px; font-weight: 600; letter-spacing: -0.2px; }
+  .barre-haute-droite { display: flex; align-items: center; gap: 10px; }
+  .btn-menu-mobile, .barre-logo-mobile { display: none; }
+  .btn-menu-mobile {
+    align-items: center; justify-content: center; padding: 8px; background: transparent; border: 1px solid var(--border);
+    border-radius: 8px; color: var(--text); cursor: pointer;
+  }
+  @media (max-width: 899px) {
+    .menu-lateral {
+      position: fixed; left: 0; top: 0; bottom: 0; height: 100dvh; width: min(300px, 86vw);
+      transform: translateX(-104%); transition: transform 0.22s ease;
+    }
+    .menu-lateral.ouvert { transform: none; box-shadow: 0 0 48px rgba(0,0,0,0.55); }
+    .menu-fond { display: block; position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 25; }
+    .menu-fermer-mobile { display: flex; }
+    .btn-menu-mobile { display: inline-flex; }
+    .barre-logo-mobile { display: block; height: 22px; width: auto; }
+    .barre-haute { padding: 12px 16px; }
+    .barre-titre { font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .barre-actualiser-texte { display: none; }
+    .corps-page { padding: 16px 16px 40px !important; }
+  }
   @media (max-width: 639px) {
     .tableau-defilant { overflow: visible !important; background: transparent !important; border: none !important; border-radius: 0 !important; }
     .tableau-defilant table, .tableau-defilant tbody { display: block; min-width: 0 !important; width: 100% !important; }
@@ -110,7 +178,7 @@
 <script type="text/babel" data-type="module" data-presets="react">
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { Car, TrendingUp, Users, LogOut, Plus, X, Pencil, Trash2, ShieldCheck, Search, RefreshCw, Target, Building2, Minimize2, Maximize2, Star, FileSpreadsheet, FileUp, Receipt, Wallet, PiggyBank, FastForward, Sun, Moon, Camera, Check, FileText, Download, Share2, ClipboardCheck, ExternalLink } from "lucide-react";
+import { Car, TrendingUp, Users, LogOut, Plus, X, Pencil, Trash2, ShieldCheck, Search, RefreshCw, Target, Building2, Minimize2, Maximize2, Star, FileSpreadsheet, FileUp, Receipt, Wallet, PiggyBank, FastForward, Sun, Moon, Camera, Check, FileText, Download, Share2, ClipboardCheck, ExternalLink, LayoutDashboard, FolderOpen, FileSignature, Menu } from "lucide-react";
 
 // ---------- API ----------
 
@@ -197,6 +265,7 @@ export default function App() {
   const [retrocommissions, setRetrocommissions] = useState([]);
   const [avis, setAvis] = useState([]);
   const [mandats, setMandats] = useState([]);
+  const [menuOuvert, setMenuOuvert] = useState(false);
   const [entrepriseFiltre, setEntrepriseFiltre] = useState("toutes");
   const [commercialFiltre, setCommercialFiltre] = useState("tous");
   // Par défaut, l'app s'ouvre sur le mois en cours (pas "toutes les années/tous les
@@ -345,11 +414,24 @@ export default function App() {
   }, [chargerReferentiels, chargerDossiers, chargerDossiersTous, chargerRefacturation, chargerChargesFixes, chargerRetrocommissions, chargerAvis, chargerMandats]);
 
   useEffect(() => {
+    if (!menuOuvert) return;
+    const surTouche = (e) => { if (e.key === "Escape") setMenuOuvert(false); };
+    const surRedimension = () => { if (window.innerWidth >= 900) setMenuOuvert(false); };
+    window.addEventListener("keydown", surTouche);
+    window.addEventListener("resize", surRedimension);
+    return () => {
+      window.removeEventListener("keydown", surTouche);
+      window.removeEventListener("resize", surRedimension);
+    };
+  }, [menuOuvert]);
+
+  useEffect(() => {
     if (utilisateur) chargerDossiers(entrepriseFiltre);
   }, [entrepriseFiltre, utilisateur, chargerDossiers]);
 
   const handleConnexion = async (me) => {
     setUtilisateur(me);
+    setVue("tableau"); // on arrive toujours sur le tableau de bord
     setChargement(true);
     try {
       const chargeurs = [chargerReferentiels(), chargerDossiers("toutes"), chargerDossiersTous(), chargerRefacturation(), chargerRetrocommissions(), chargerAvis()];
@@ -516,80 +598,55 @@ export default function App() {
         }
       : null;
 
+  // Rubriques du menu latéral, dans l'ordre d'affichage (les entrées réservées sont masquées).
+  const entreesMenu = [
+    { id: "tableau", libelle: "Tableau de bord", icone: LayoutDashboard },
+    { id: "dossiers", libelle: "Dossiers", icone: FolderOpen },
+    { id: "refacturation", libelle: "Refacturation", icone: Receipt },
+    { id: "avis", libelle: "Avis Google", icone: Star },
+    { id: "edl", libelle: "États des lieux", icone: ClipboardCheck },
+    peutToutVoir && { id: "equipe", libelle: "Équipe & entreprises", icone: Users },
+    { id: "mandats", libelle: "Suivi mandat", icone: FileSignature },
+    estAdmin && { id: "charges", libelle: "Charges fixes", icone: Wallet },
+  ].filter(Boolean);
+
+  const choisirVue = (id) => {
+    setVue(id);
+    setMenuOuvert(false);
+    window.scrollTo({ top: 0 });
+  };
+
   return (
-    <div style={styles.page}>
-      <TickerBandeau entreprises={entreprises} dossiers={dossiersTous} />
-      <EnTete
+    <div style={styles.page} className="coque">
+      <MenuLateral
+        entrees={entreesMenu}
+        vue={vue}
+        onChoisir={choisirVue}
+        ouvert={menuOuvert}
+        onFermer={() => setMenuOuvert(false)}
         utilisateur={utilisateur}
         onDeconnexion={handleDeconnexion}
+      />
+      {menuOuvert && <div className="menu-fond" onClick={() => setMenuOuvert(false)} />}
+
+      <div className="coque-principale">
+      <TickerBandeau entreprises={entreprises} dossiers={dossiersTous} />
+      <BarreHaute
+        titre={entreesMenu.find((e) => e.id === vue)?.libelle || "H.S.E Motors"}
+        onOuvrirMenu={() => setMenuOuvert(true)}
         onActualiser={actualiserManuellement}
         actualisation={actualisation}
         theme={theme}
         onChangerTheme={setTheme}
       />
 
-      <div style={styles.corps}>
+      <div style={styles.corps} className="corps-page">
         {erreur && (
           <div style={styles.bandeauErreur}>
             {erreur}
             <button style={styles.fermerErreur} onClick={() => setErreur("")}><X size={14} /></button>
           </div>
         )}
-
-        <div style={styles.ongletsRangee}>
-          <button
-            style={{ ...styles.onglet, ...(vue === "tableau" ? styles.ongletActif : {}) }}
-            onClick={() => setVue("tableau")}
-          >
-            Tableau de bord
-          </button>
-          <button
-            style={{ ...styles.onglet, ...(vue === "dossiers" ? styles.ongletActif : {}) }}
-            onClick={() => setVue("dossiers")}
-          >
-            Dossiers
-          </button>
-          <button
-            style={{ ...styles.onglet, ...(vue === "refacturation" ? styles.ongletActif : {}) }}
-            onClick={() => setVue("refacturation")}
-          >
-            Refacturation
-          </button>
-          <button
-            style={{ ...styles.onglet, ...(vue === "avis" ? styles.ongletActif : {}) }}
-            onClick={() => setVue("avis")}
-          >
-            Avis Google
-          </button>
-          <button
-            style={{ ...styles.onglet, ...(vue === "edl" ? styles.ongletActif : {}) }}
-            onClick={() => setVue("edl")}
-          >
-            États des lieux
-          </button>
-          {peutToutVoir && (
-            <button
-              style={{ ...styles.onglet, ...(vue === "equipe" ? styles.ongletActif : {}) }}
-              onClick={() => setVue("equipe")}
-            >
-              Équipe &amp; entreprises
-            </button>
-          )}
-          <button
-            style={{ ...styles.onglet, ...(vue === "mandats" ? styles.ongletActif : {}) }}
-            onClick={() => setVue("mandats")}
-          >
-            Suivi mandat
-          </button>
-          {estAdmin && (
-            <button
-              style={{ ...styles.onglet, ...(vue === "charges" ? styles.ongletActif : {}) }}
-              onClick={() => setVue("charges")}
-            >
-              Charges fixes
-            </button>
-          )}
-        </div>
 
         {vue === "tableau" && (
           <TableauDeBord
@@ -860,6 +917,7 @@ export default function App() {
             />
           </>
         )}
+      </div>
       </div>
 
       {modalDossier && (
@@ -1146,16 +1204,59 @@ function TickerBandeau({ entreprises, dossiers }) {
   );
 }
 
-// ---------- En-tête ----------
+// ---------- Menu latéral et barre haute ----------
 
-function EnTete({ utilisateur, onDeconnexion, onActualiser, actualisation, theme, onChangerTheme }) {
+function MenuLateral({ entrees, vue, onChoisir, ouvert, onFermer, utilisateur, onDeconnexion }) {
+  const roleLibelle =
+    utilisateur.role === "admin" || utilisateur.role === "admin_secondaire"
+      ? "Vue admin"
+      : utilisateur.role === "animateur"
+      ? "Vue animateur"
+      : "Vue commercial";
   return (
-    <header style={styles.enTete}>
-      <div style={styles.enTeteGauche}>
-        <img src="/logo-icon.png" alt="H.S.E Motors" className="hse-logo" style={styles.enTeteLogo} />
-        <span style={styles.enTeteTitre}>H.S.E Motors</span>
+    <aside className={`menu-lateral${ouvert ? " ouvert" : ""}`} aria-label="Menu principal">
+      <div className="menu-marque">
+        <img src="/logo-icon.png" alt="" className="hse-logo" />
+        <span>H.S.E Motors</span>
+        <button type="button" className="menu-fermer-mobile" onClick={onFermer} aria-label="Fermer le menu"><X size={20} /></button>
       </div>
-      <div style={styles.enTeteDroite}>
+      <nav className="menu-nav">
+        {entrees.map((e) => {
+          const Icone = e.icone;
+          return (
+            <button
+              key={e.id}
+              type="button"
+              className="menu-item"
+              aria-current={vue === e.id ? "page" : undefined}
+              onClick={() => onChoisir(e.id)}
+            >
+              <Icone size={18} />
+              {e.libelle}
+            </button>
+          );
+        })}
+      </nav>
+      <div className="menu-utilisateur">
+        <div className="menu-utilisateur-nom">{utilisateur.nom}</div>
+        <span className="menu-utilisateur-role">{roleLibelle}</span>
+        <button type="button" className="menu-deconnexion" onClick={onDeconnexion}>
+          <LogOut size={15} /> Se déconnecter
+        </button>
+      </div>
+    </aside>
+  );
+}
+
+function BarreHaute({ titre, onOuvrirMenu, onActualiser, actualisation, theme, onChangerTheme }) {
+  return (
+    <header className="barre-haute">
+      <div className="barre-haute-gauche">
+        <button type="button" className="btn-menu-mobile" onClick={onOuvrirMenu} aria-label="Ouvrir le menu"><Menu size={20} /></button>
+        <img src="/logo-icon.png" alt="" className="hse-logo barre-logo-mobile" />
+        <h1 className="barre-titre">{titre}</h1>
+      </div>
+      <div className="barre-haute-droite">
         <button
           style={styles.boutonActualiser}
           onClick={onActualiser}
@@ -1163,7 +1264,7 @@ function EnTete({ utilisateur, onDeconnexion, onActualiser, actualisation, theme
           title="Actualiser les ventes et les KPI"
         >
           <RefreshCw size={16} style={actualisation ? styles.iconeRotation : undefined} />
-          <span style={styles.boutonActualiserTexte}>Actualiser</span>
+          <span className="barre-actualiser-texte">Actualiser</span>
         </button>
         <button
           type="button"
@@ -1172,13 +1273,6 @@ function EnTete({ utilisateur, onDeconnexion, onActualiser, actualisation, theme
           title={theme === "dark" ? "Passer en thème clair" : "Passer en thème sombre"}
         >
           {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-        </button>
-        <span style={styles.badgeRole}>
-          {utilisateur.role === "admin" ? "Vue admin" : utilisateur.role === "animateur" ? "Vue animateur" : "Vue commercial"}
-        </span>
-        <span style={styles.nomUtilisateur}>{utilisateur.nom}</span>
-        <button style={styles.boutonDeconnexion} onClick={onDeconnexion} title="Se déconnecter">
-          <LogOut size={16} />
         </button>
       </div>
     </header>
@@ -4977,20 +5071,12 @@ const styles = {
   tickerContenu: { display: "flex", gap: 40, whiteSpace: "nowrap" },
   tickerItem: { display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--text-muted)", paddingRight: 20 },
   tickerPuce: { width: 6, height: 6, borderRadius: "50%", display: "inline-block" },
-  enTete: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "16px 28px", borderBottom: "1px solid var(--border)" },
-  enTeteGauche: { display: "flex", alignItems: "center", gap: 8 },
-  enTeteLogo: { height: 24, width: "auto", display: "block" },
-  enTeteTitre: { fontFamily: "'Space Grotesk', sans-serif", fontSize: 17, fontWeight: 600 },
-  enTeteDroite: { display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap", justifyContent: "flex-end" },
-  badgeRole: { fontSize: 11.5, padding: "4px 10px", borderRadius: 20, background: "color-mix(in srgb, var(--positive) 13%, transparent)", color: "var(--positive)", fontWeight: 500 },
-  nomUtilisateur: { fontSize: 13.5, color: "var(--text-muted)" },
   boutonDeconnexion: { background: "transparent", border: "1px solid var(--border)", borderRadius: 8, padding: 7, color: "var(--text-muted)", cursor: "pointer", display: "flex" },
   boutonActualiser: {
     display: "flex", alignItems: "center", gap: 6, background: "transparent", border: "1px solid var(--border)",
     borderRadius: 8, padding: "7px 12px", color: "var(--text-muted)", cursor: "pointer", fontSize: 13,
     fontFamily: "'Inter', sans-serif",
   },
-  boutonActualiserTexte: {},
   iconeRotation: { animation: "tourner 0.8s linear infinite" },
   corps: { padding: "24px 28px 48px", maxWidth: 1100, margin: "0 auto" },
   bandeauErreur: {

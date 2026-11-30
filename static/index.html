@@ -60,6 +60,30 @@
     .kpi-carte-pleine:hover .kpi-reduire, .kpi-carte-pleine .kpi-reduire:focus-visible { opacity: 1; }
   }
   :root[data-theme="light"] .hse-logo { filter: invert(1) hue-rotate(180deg); }
+  /* Tableaux lisibles sur téléphone : sur grand écran le tableau défile à l'horizontale ;
+     sur téléphone, chaque ligne devient une carte (libellé au-dessus de la valeur). */
+  .col-commentaire { min-width: 200px; }
+  @media (max-width: 639px) {
+    .tableau-defilant { overflow: visible !important; background: transparent !important; border: none !important; border-radius: 0 !important; }
+    .tableau-defilant table, .tableau-defilant tbody { display: block; min-width: 0 !important; width: 100% !important; }
+    .tableau-defilant thead { display: none; }
+    .tableau-defilant tr {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; margin-bottom: 12px; padding: 14px;
+      background: var(--surface); border: 1px solid var(--border) !important; border-radius: 12px;
+    }
+    .tableau-defilant td {
+      display: block; min-width: 0; padding: 0 !important; border: none !important; text-align: left !important;
+      white-space: normal !important; overflow-wrap: anywhere; font-size: 14px !important;
+    }
+    .tableau-defilant td::before {
+      content: attr(data-label); display: block; margin-bottom: 2px; font-size: 11px; font-weight: 500;
+      text-transform: uppercase; letter-spacing: 0.4px; color: var(--text-muted);
+    }
+    .tableau-defilant td[data-label=""] { grid-column: 1 / -1; }
+    .tableau-defilant td[data-label=""]::before { display: none; }
+    .tableau-defilant td[colspan] { grid-column: 1 / -1; }
+    .tableau-defilant td.col-commentaire { min-width: 0; grid-column: 1 / -1; }
+  }
   @keyframes tourner { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 </style>
 <script>
@@ -86,7 +110,7 @@
 <script type="text/babel" data-type="module" data-presets="react">
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { Car, TrendingUp, Users, LogOut, Plus, X, Pencil, Trash2, ShieldCheck, Search, RefreshCw, Target, Building2, Minimize2, Maximize2, Star, FileSpreadsheet, FileUp, Receipt, Wallet, PiggyBank, FastForward, Sun, Moon, Camera, Check, FileText, Download, Share2, ClipboardCheck } from "lucide-react";
+import { Car, TrendingUp, Users, LogOut, Plus, X, Pencil, Trash2, ShieldCheck, Search, RefreshCw, Target, Building2, Minimize2, Maximize2, Star, FileSpreadsheet, FileUp, Receipt, Wallet, PiggyBank, FastForward, Sun, Moon, Camera, Check, FileText, Download, Share2, ClipboardCheck, ExternalLink } from "lucide-react";
 
 // ---------- API ----------
 
@@ -111,6 +135,34 @@ const fmtEUR = (n) =>
 // Pourcentage d'objectif : en dessous de 100 %, on arrondit à l'inférieur pour ne jamais
 // afficher « 100 % » tant que l'objectif n'est pas réellement atteint.
 const fmtPourcentageObjectif = (p) => (p < 100 ? Math.floor(p) : Math.round(p));
+
+// ---------- Tableaux lisibles sur téléphone ----------
+// Recopie l'en-tête de chaque colonne dans l'attribut data-label des cellules pour que le CSS
+// mobile puisse l'afficher au-dessus de la valeur. Un libellé propre à une cellule peut être
+// imposé avec data-libelle-fixe. Ne modifie que des attributs, donc ne se redéclenche pas lui-même.
+function etiqueterTableaux() {
+  document.querySelectorAll(".tableau-defilant table").forEach((table) => {
+    const entetes = [...table.querySelectorAll("thead th")].map((th) => th.textContent.trim());
+    table.querySelectorAll("tbody tr").forEach((tr) => {
+      let colonne = 0;
+      [...tr.children].forEach((td) => {
+        const libelle = td.getAttribute("data-libelle-fixe") ?? (entetes[colonne] || "");
+        if (td.getAttribute("data-label") !== libelle) td.setAttribute("data-label", libelle);
+        colonne += td.colSpan || 1;
+      });
+    });
+  });
+}
+
+let etiquetageProgramme = false;
+new MutationObserver(() => {
+  if (etiquetageProgramme) return;
+  etiquetageProgramme = true;
+  requestAnimationFrame(() => {
+    etiquetageProgramme = false;
+    etiqueterTableaux();
+  });
+}).observe(document.getElementById("root"), { childList: true, subtree: true });
 
 // ---------- App ----------
 
@@ -144,6 +196,7 @@ export default function App() {
   const [chargesFixes, setChargesFixes] = useState([]);
   const [retrocommissions, setRetrocommissions] = useState([]);
   const [avis, setAvis] = useState([]);
+  const [mandats, setMandats] = useState([]);
   const [entrepriseFiltre, setEntrepriseFiltre] = useState("toutes");
   const [commercialFiltre, setCommercialFiltre] = useState("tous");
   // Par défaut, l'app s'ouvre sur le mois en cours (pas "toutes les années/tous les
@@ -269,6 +322,11 @@ export default function App() {
     setAvis(rows);
   }, []);
 
+  const chargerMandats = useCallback(async () => {
+    const rows = await api("/api/mandats");
+    setMandats(rows);
+  }, []);
+
   useEffect(() => {
     (async () => {
       try {
@@ -276,6 +334,7 @@ export default function App() {
         setUtilisateur(me);
         const chargeurs = [chargerReferentiels(), chargerDossiers("toutes"), chargerDossiersTous(), chargerRefacturation(), chargerRetrocommissions(), chargerAvis()];
         if (me.role === "admin" || me.role === "admin_secondaire") chargeurs.push(chargerChargesFixes());
+        chargeurs.push(chargerMandats());
         await Promise.all(chargeurs);
       } catch {
         setUtilisateur(null);
@@ -283,7 +342,7 @@ export default function App() {
         setChargement(false);
       }
     })();
-  }, [chargerReferentiels, chargerDossiers, chargerDossiersTous, chargerRefacturation, chargerChargesFixes, chargerRetrocommissions, chargerAvis]);
+  }, [chargerReferentiels, chargerDossiers, chargerDossiersTous, chargerRefacturation, chargerChargesFixes, chargerRetrocommissions, chargerAvis, chargerMandats]);
 
   useEffect(() => {
     if (utilisateur) chargerDossiers(entrepriseFiltre);
@@ -295,6 +354,7 @@ export default function App() {
     try {
       const chargeurs = [chargerReferentiels(), chargerDossiers("toutes"), chargerDossiersTous(), chargerRefacturation(), chargerRetrocommissions(), chargerAvis()];
       if (me.role === "admin" || me.role === "admin_secondaire") chargeurs.push(chargerChargesFixes());
+      chargeurs.push(chargerMandats());
       await Promise.all(chargeurs);
     } finally {
       setChargement(false);
@@ -311,6 +371,7 @@ export default function App() {
     setRefacturation(null);
     setRefacturationHisto({});
     setChargesFixes([]);
+    setMandats([]);
     setRetrocommissions([]);
     setAvis([]);
     setVue("tableau");
@@ -319,6 +380,7 @@ export default function App() {
   const rafraichir = async () => {
     const chargeurs = [chargerReferentiels(), chargerDossiers(entrepriseFiltre), chargerDossiersTous(), chargerRefacturation(), chargerRetrocommissions(), chargerAvis()];
     if (estAdmin) chargeurs.push(chargerChargesFixes());
+    chargeurs.push(chargerMandats());
     await Promise.all(chargeurs);
   };
 
@@ -513,6 +575,12 @@ export default function App() {
               Équipe &amp; entreprises
             </button>
           )}
+          <button
+            style={{ ...styles.onglet, ...(vue === "mandats" ? styles.ongletActif : {}) }}
+            onClick={() => setVue("mandats")}
+          >
+            Suivi mandat
+          </button>
           {estAdmin && (
             <button
               style={{ ...styles.onglet, ...(vue === "charges" ? styles.ongletActif : {}) }}
@@ -750,6 +818,19 @@ export default function App() {
                 setErreur(e.message);
               }
             }}
+          />
+        )}
+
+        {vue === "mandats" && (
+          <SuiviMandat
+            mandats={mandats}
+            entreprises={entreprises}
+            commerciaux={commerciaux}
+            peutToutVoir={peutToutVoir}
+            peutModifier={!estAnimateur}
+            nomCommercialConnecte={utilisateur?.role === "commercial" ? utilisateur.nom : null}
+            onRafraichir={chargerMandats}
+            onErreur={setErreur}
           />
         )}
 
@@ -3727,6 +3808,349 @@ function ModalEntreprise({ entreprise, onFermer, onValider }) {
           }
         >
           {estEdition ? "Enregistrer les modifications" : "Créer l'entreprise"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ---------- Suivi des mandats (véhicules en stock) ----------
+
+function joursEnStock(dateEntree) {
+  const debut = new Date(`${dateEntree}T00:00:00`);
+  const aujourdhui = new Date();
+  aujourdhui.setHours(0, 0, 0, 0);
+  return Math.max(0, Math.round((aujourdhui - debut) / 86400000));
+}
+
+// AAAA-MM-JJ -> JJ/MM/AAAA, sans passer par Date (évite tout décalage de fuseau horaire).
+const fmtDateJour = (iso) => (iso ? iso.split("-").reverse().join("/") : "—");
+
+// Le second champ de commentaires porte le nom du commercial concerné : « Commentaires Orkhan »
+// sur le profil d'Orkhan, « Commentaires Titouan » sur celui de Titouan… (le premier reste
+// « Commentaires Sharif »).
+const libelleCommentairesCommercial = (nom) => (nom ? `Commentaires ${nom}` : "Commentaires du commercial");
+
+function SuiviMandat({ mandats, entreprises, commerciaux, peutToutVoir, peutModifier, nomCommercialConnecte, onRafraichir, onErreur }) {
+  const [modal, setModal] = useState(null); // null | {} | mandat existant
+  const [entrepriseFiltre, setEntrepriseFiltre] = useState("toutes");
+  const [commercialFiltre, setCommercialFiltre] = useState("tous");
+  const [recherche, setRecherche] = useState("");
+  const [tri, setTri] = useState("ancien"); // ancien | recent | prix_haut | prix_bas | appel | marque
+
+  const texte = recherche.trim().toLowerCase();
+  const affiches = mandats
+    .filter((m) => entrepriseFiltre === "toutes" || String(m.entreprise_id) === String(entrepriseFiltre))
+    .filter((m) => commercialFiltre === "tous" || String(m.commercial_id) === commercialFiltre)
+    .filter((m) => {
+      if (!texte) return true;
+      return [m.marque, m.modele, m.commercial_nom, m.commentaire_sharif, m.commentaire_orkhan].some((v) => (v || "").toLowerCase().includes(texte));
+    })
+    .sort((a, b) => {
+      if (tri === "recent") return b.date_entree_stock.localeCompare(a.date_entree_stock) || b.id - a.id;
+      if (tri === "prix_haut") return b.prix_affiche - a.prix_affiche;
+      if (tri === "prix_bas") return a.prix_affiche - b.prix_affiche;
+      if (tri === "appel") return (a.date_dernier_appel || "0000-00-00").localeCompare(b.date_dernier_appel || "0000-00-00") || a.id - b.id;
+      if (tri === "marque") return `${a.marque} ${a.modele}`.localeCompare(`${b.marque} ${b.modele}`, "fr");
+      return a.date_entree_stock.localeCompare(b.date_entree_stock) || a.id - b.id;
+    });
+
+  const nomEntreprise = (id) => entreprises.find((e) => e.id === id);
+  const commerciauxFiltrables = commerciaux.filter((c) => entrepriseFiltre === "toutes" || String(c.entreprise_id) === String(entrepriseFiltre));
+  const nomCommercialFiltre = commercialFiltre !== "tous" ? commerciaux.find((c) => String(c.id) === commercialFiltre)?.nom : null;
+  const libelleEnteteCommentaires = libelleCommentairesCommercial(peutToutVoir ? nomCommercialFiltre : nomCommercialConnecte);
+  const prixMoyen = affiches.length ? affiches.reduce((s, m) => s + m.prix_affiche, 0) / affiches.length : 0;
+  const stockMoyen = affiches.length ? affiches.reduce((s, m) => s + joursEnStock(m.date_entree_stock), 0) / affiches.length : 0;
+  const derniereMaj = mandats.reduce((max, m) => (m.maj_le > max ? m.maj_le : max), "");
+  const formatMaj = (maj) => {
+    const d = new Date(`${maj.replace(" ", "T")}Z`);
+    return d.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" }) + " à " + d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+  };
+
+  const supprimer = async (m) => {
+    if (!confirm(`Supprimer le mandat ${m.marque} ${m.modele} ?`)) return;
+    try {
+      await api(`/api/mandats/${m.id}`, { method: "DELETE" });
+      await onRafraichir();
+    } catch (e) {
+      onErreur(e.message);
+    }
+  };
+
+  const kpi = (label, valeur) => (
+    <div style={{ ...styles.kpiCarte, flexDirection: "column", alignItems: "flex-start", gap: 0, flex: "1 1 150px", minWidth: 150, padding: "14px 16px" }}>
+      <div style={styles.kpiLabel}>{label}</div>
+      <div style={styles.kpiValeur}>{valeur}</div>
+    </div>
+  );
+
+  return (
+    <div>
+      {peutToutVoir && entreprises.length > 1 && (
+        <FiltreEntreprises
+          entreprises={entreprises}
+          entrepriseFiltre={entrepriseFiltre}
+          setEntrepriseFiltre={(v) => { setEntrepriseFiltre(v); setCommercialFiltre("tous"); }}
+        />
+      )}
+      {peutToutVoir && (
+        <div style={styles.filtreRangee}>
+          <select style={styles.selectFiltre} value={commercialFiltre} onChange={(e) => setCommercialFiltre(e.target.value)} aria-label="Filtrer par commercial">
+            <option value="tous">Tous les commerciaux</option>
+            {commerciauxFiltrables.map((c) => (
+              <option key={c.id} value={String(c.id)}>{c.nom}</option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      <div style={styles.kpiRangee}>
+        {kpi("Nombre de mandats", affiches.length)}
+        {kpi("Prix affiché moyen", fmtEUR(prixMoyen))}
+        {kpi("Ancienneté moyenne en stock", `${Math.round(stockMoyen)} j`)}
+      </div>
+
+      <div style={styles.sectionHeader}>
+        <h2 style={styles.sectionTitre}>Suivi mandat</h2>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <select style={styles.selectFiltre} value={tri} onChange={(e) => setTri(e.target.value)} aria-label="Trier les mandats">
+            <option value="ancien">Plus anciens en stock d'abord</option>
+            <option value="recent">Plus récents d'abord</option>
+            <option value="prix_haut">Prix décroissant</option>
+            <option value="prix_bas">Prix croissant</option>
+            <option value="appel">Dernier appel le plus ancien d'abord</option>
+            <option value="marque">Marque (A → Z)</option>
+          </select>
+          {peutModifier && (
+            <button style={styles.boutonAjout} onClick={() => setModal({})}>
+              <Plus size={16} strokeWidth={2.5} /> Nouveau mandat
+            </button>
+          )}
+        </div>
+      </div>
+      {derniereMaj && (
+        <div style={styles.tauxAutoAide}>Dernière mise à jour : {formatMaj(derniereMaj)}</div>
+      )}
+
+      <div style={styles.rechercheConteneur}>
+        <Search size={15} color="var(--text-muted)" />
+        <input
+          style={styles.rechercheInput}
+          placeholder="Marque, modèle, commercial, commentaire…"
+          value={recherche}
+          onChange={(e) => setRecherche(e.target.value)}
+        />
+      </div>
+
+      {affiches.length === 0 ? (
+        <div style={styles.videEtat}>{mandats.length === 0 ? "Aucun mandat enregistré." : "Aucun mandat pour ce filtre."}</div>
+      ) : (
+        <div className="tableau-defilant" style={styles.tableauConteneur}>
+          <table style={{ ...styles.tableau, minWidth: 1500 }}>
+            <thead>
+              <tr>
+                <th style={styles.th}>Marque</th>
+                <th style={styles.th}>Modèle</th>
+                <th style={{ ...styles.th, textAlign: "right" }}>Prix net vendeur</th>
+                <th style={{ ...styles.th, textAlign: "right" }}>Prix affiché</th>
+                <th style={styles.th}>Commentaires Sharif</th>
+                <th style={styles.th}>{libelleEnteteCommentaires}</th>
+                <th style={styles.th}>Date du dernier appel</th>
+                <th style={styles.th}>Date entrée en stock</th>
+                <th style={{ ...styles.th, textAlign: "right" }}>Jours en stock</th>
+                <th style={styles.th}>Lien étude</th>
+                {peutToutVoir && <th style={styles.th}>Commercial</th>}
+                {peutToutVoir && entrepriseFiltre === "toutes" && entreprises.length > 1 && <th style={styles.th}>Entreprise</th>}
+                <th style={styles.th}>Dernière mise à jour</th>
+                {peutModifier && <th style={styles.th}></th>}
+              </tr>
+            </thead>
+            <tbody>
+              {affiches.map((m) => {
+                const ent = nomEntreprise(m.entreprise_id);
+                const jours = joursEnStock(m.date_entree_stock);
+                return (
+                  <tr key={m.id} style={styles.tr}>
+                    <td style={{ ...styles.td, fontWeight: 500 }}>{m.marque}</td>
+                    <td style={styles.td}>{m.modele || "—"}</td>
+                    <td style={{ ...styles.td, ...styles.mono, textAlign: "right" }}>{m.prix_net_vendeur > 0 ? fmtEUR(m.prix_net_vendeur) : "—"}</td>
+                    <td style={{ ...styles.td, ...styles.mono, textAlign: "right" }}>{fmtEUR(m.prix_affiche)}</td>
+                    <td className="col-commentaire" style={{ ...styles.td, whiteSpace: "normal" }}>{m.commentaire_sharif || "—"}</td>
+                    <td className="col-commentaire" data-libelle-fixe={libelleCommentairesCommercial(m.commercial_nom)} style={{ ...styles.td, whiteSpace: "normal" }}>{m.commentaire_orkhan || "—"}</td>
+                    <td style={styles.td}>{fmtDateJour(m.date_dernier_appel)}</td>
+                    <td style={styles.td}>{fmtDateJour(m.date_entree_stock)}</td>
+                    <td style={{ ...styles.td, ...styles.mono, textAlign: "right", color: jours >= 60 ? "var(--negative)" : jours >= 30 ? "var(--accent)" : "var(--text)" }}>{jours} j</td>
+                    <td style={styles.td}>
+                      {m.lien_etude ? (
+                        <a
+                          href={m.lien_etude}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={m.lien_etude}
+                          style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "var(--accent)", fontWeight: 500, textDecoration: "none" }}
+                        >
+                          Ouvrir l'étude <ExternalLink size={13} />
+                        </a>
+                      ) : "—"}
+                    </td>
+                    {peutToutVoir && <td style={styles.td}>{m.commercial_nom || "—"}</td>}
+                    {peutToutVoir && entrepriseFiltre === "toutes" && entreprises.length > 1 && (
+                      <td style={styles.td}>
+                        <span style={styles.puceEntreprise}>
+                          <span style={{ ...styles.puceCouleur, background: ent?.couleur }} />
+                          {ent?.nom || "—"}
+                        </span>
+                      </td>
+                    )}
+                    <td style={{ ...styles.td, fontSize: 12.5, color: "var(--text-muted)" }}>
+                      {formatMaj(m.maj_le)}{m.maj_par ? ` · ${m.maj_par}` : ""}
+                    </td>
+                    {peutModifier && (
+                      <td style={{ ...styles.td, whiteSpace: "nowrap" }}>
+                        <button style={styles.boutonIcone} onClick={() => setModal(m)} title="Modifier"><Pencil size={14} /></button>
+                        <button style={styles.boutonIcone} onClick={() => supprimer(m)} title="Supprimer"><Trash2 size={14} /></button>
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {modal && (
+        <ModalMandat
+          mandat={modal}
+          entreprises={entreprises}
+          commerciaux={commerciaux}
+          choisirCommercial={peutToutVoir}
+          nomCommercialConnecte={nomCommercialConnecte}
+          commercialIdParDefaut={commercialFiltre !== "tous" ? Number(commercialFiltre) : commerciauxFiltrables[0]?.id}
+          onFermer={() => setModal(null)}
+          onValider={async (payload) => {
+            try {
+              if (modal.id) {
+                await api(`/api/mandats/${modal.id}`, { method: "PUT", body: payload });
+              } else {
+                await api("/api/mandats", { method: "POST", body: payload });
+              }
+              setModal(null);
+              await onRafraichir();
+            } catch (e) {
+              onErreur(e.message);
+            }
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function ModalMandat({ mandat, entreprises, commerciaux, choisirCommercial, nomCommercialConnecte, commercialIdParDefaut, onFermer, onValider }) {
+  const estEdition = Boolean(mandat.id);
+  const [commercialId, setCommercialId] = useState(mandat.commercial_id || commercialIdParDefaut || commerciaux[0]?.id);
+  const [marque, setMarque] = useState(mandat.marque || "");
+  const [modele, setModele] = useState(mandat.modele || "");
+  const [prixNet, setPrixNet] = useState(mandat.prix_net_vendeur || "");
+  const [prix, setPrix] = useState(mandat.prix_affiche ?? "");
+  const [dateAppel, setDateAppel] = useState(mandat.date_dernier_appel || "");
+  const [lienEtude, setLienEtude] = useState(mandat.lien_etude || "");
+  const [comSharif, setComSharif] = useState(mandat.commentaire_sharif || "");
+  const [comCommercial, setComCommercial] = useState(mandat.commentaire_orkhan || "");
+  const [dateEntree, setDateEntree] = useState(mandat.date_entree_stock || new Date().toISOString().slice(0, 10));
+
+  // Le libellé suit le commercial choisi (admin) ou le commercial connecté.
+  const libelleCommentaires = libelleCommentairesCommercial(
+    choisirCommercial ? commerciaux.find((c) => c.id === commercialId)?.nom : nomCommercialConnecte
+  );
+  const valide = marque.trim() !== "" && (!choisirCommercial || Boolean(commercialId)) && dateEntree !== "";
+
+  return (
+    <div style={styles.modalFond} onClick={onFermer}>
+      <div style={styles.modalCarte} onClick={(e) => e.stopPropagation()}>
+        <div style={styles.modalEnTete}>
+          <h3 style={styles.modalTitre}>{estEdition ? "Modifier le mandat" : "Nouveau mandat"}</h3>
+          <button style={styles.modalFermer} onClick={onFermer}><X size={18} /></button>
+        </div>
+
+        {choisirCommercial && (
+          <label style={styles.champLabel}>
+            Commercial
+            <select value={commercialId} onChange={(e) => setCommercialId(Number(e.target.value))} style={styles.select}>
+              {commerciaux.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.nom}{entreprises.length > 1 ? ` — ${entreprises.find((e) => e.id === c.entreprise_id)?.nom || ""}` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
+        <label style={styles.champLabel}>
+          Marque
+          <input style={styles.input} value={marque} onChange={(e) => setMarque(e.target.value)} placeholder="Ex: Renault" />
+        </label>
+        <label style={styles.champLabel}>
+          Modèle
+          <input style={styles.input} value={modele} onChange={(e) => setModele(e.target.value)} placeholder="Ex: Captur" />
+        </label>
+        <label style={styles.champLabel}>
+          Prix net vendeur (€)
+          <input style={styles.input} type="number" step="any" min="0" inputMode="decimal" value={prixNet} onChange={(e) => setPrixNet(e.target.value)} placeholder="0" />
+        </label>
+        <label style={styles.champLabel}>
+          Prix affiché (€)
+          <input style={styles.input} type="number" step="any" min="0" inputMode="decimal" value={prix} onChange={(e) => setPrix(e.target.value)} placeholder="0" />
+        </label>
+        <label style={styles.champLabel}>
+          Commentaires Sharif
+          <textarea style={{ ...styles.input, minHeight: 64, resize: "vertical" }} value={comSharif} onChange={(e) => setComSharif(e.target.value)} placeholder="Ex: VRAI PRIX 12 000€ NV" />
+        </label>
+        <label style={styles.champLabel}>
+          {libelleCommentaires}
+          <textarea style={{ ...styles.input, minHeight: 64, resize: "vertical" }} value={comCommercial} onChange={(e) => setComCommercial(e.target.value)} placeholder="Ex: point fait le 05/10, baisse à 6500 € net vendeur" />
+        </label>
+        <label style={styles.champLabel}>
+          Date du dernier appel
+          <input style={styles.input} type="date" value={dateAppel} onChange={(e) => setDateAppel(e.target.value)} />
+        </label>
+        <label style={styles.champLabel}>
+          Date d'entrée en stock
+          <input style={styles.input} type="date" value={dateEntree} onChange={(e) => setDateEntree(e.target.value)} />
+        </label>
+        <label style={styles.champLabel}>
+          Lien étude
+          <input
+            style={styles.input}
+            type="url"
+            inputMode="url"
+            value={lienEtude}
+            onChange={(e) => setLienEtude(e.target.value)}
+            placeholder="Collez ici l'adresse (URL) de l'étude"
+          />
+        </label>
+
+        <button
+          style={{ ...styles.boutonConnexion, opacity: valide ? 1 : 0.5, cursor: valide ? "pointer" : "not-allowed" }}
+          disabled={!valide}
+          onClick={() =>
+            valide &&
+            onValider({
+              commercial_id: choisirCommercial ? commercialId : undefined,
+              marque: marque.trim(),
+              modele: modele.trim(),
+              prix_net_vendeur: Number(prixNet) || 0,
+              prix_affiche: Number(prix) || 0,
+              date_dernier_appel: dateAppel,
+              lien_etude: lienEtude.trim(),
+              commentaire_sharif: comSharif.trim(),
+              commentaire_orkhan: comCommercial.trim(),
+              date_entree_stock: dateEntree,
+            })
+          }
+        >
+          {estEdition ? "Enregistrer les modifications" : "Ajouter le mandat"}
         </button>
       </div>
     </div>

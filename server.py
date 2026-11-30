@@ -1,5 +1,6 @@
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -225,6 +226,25 @@ CREATE TABLE IF NOT EXISTS charges_fixes (
     montant REAL NOT NULL DEFAULT 0
 );
 
+-- Suivi des mandats en cours (véhicules en stock) : remplace le tableur de suivi.
+-- commentaire_orkhan est le « commentaire du commercial » (nom de colonne conservé).
+CREATE TABLE IF NOT EXISTS mandats (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entreprise_id INTEGER NOT NULL REFERENCES entreprises(id),
+    commercial_id INTEGER REFERENCES commerciaux(id),
+    marque TEXT NOT NULL,
+    modele TEXT NOT NULL DEFAULT '',
+    prix_net_vendeur REAL NOT NULL DEFAULT 0,
+    prix_affiche REAL NOT NULL DEFAULT 0,
+    date_dernier_appel TEXT NOT NULL DEFAULT '',
+    lien_etude TEXT NOT NULL DEFAULT '',
+    commentaire_sharif TEXT NOT NULL DEFAULT '',
+    commentaire_orkhan TEXT NOT NULL DEFAULT '',
+    date_entree_stock TEXT NOT NULL,
+    maj_le TEXT NOT NULL,
+    maj_par TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS etats_des_lieux (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     entreprise_id INTEGER NOT NULL,
@@ -260,6 +280,25 @@ def migrer_db(db):
         db.execute("ALTER TABLE dossiers ADD COLUMN moyen_paiement TEXT NOT NULL DEFAULT ''")
     if "livre" not in colonnes:
         db.execute("ALTER TABLE dossiers ADD COLUMN livre INTEGER NOT NULL DEFAULT 0")
+
+    # Table des mandats déjà présente dans un état antérieur : on ajoute les colonnes manquantes
+    # (ALTER TABLE exige une valeur par défaut pour les colonnes NOT NULL).
+    colonnes_mandats = {row["name"] for row in db.execute("PRAGMA table_info(mandats)")}
+    for nom_colonne, definition in (
+        ("commercial_id", "INTEGER REFERENCES commerciaux(id)"),
+        ("modele", "TEXT NOT NULL DEFAULT ''"),
+        ("prix_net_vendeur", "REAL NOT NULL DEFAULT 0"),
+        ("prix_affiche", "REAL NOT NULL DEFAULT 0"),
+        ("date_dernier_appel", "TEXT NOT NULL DEFAULT ''"),
+        ("lien_etude", "TEXT NOT NULL DEFAULT ''"),
+        ("commentaire_sharif", "TEXT NOT NULL DEFAULT ''"),
+        ("commentaire_orkhan", "TEXT NOT NULL DEFAULT ''"),
+        ("date_entree_stock", "TEXT NOT NULL DEFAULT ''"),
+        ("maj_le", "TEXT NOT NULL DEFAULT ''"),
+        ("maj_par", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if colonnes_mandats and nom_colonne not in colonnes_mandats:
+            db.execute(f"ALTER TABLE mandats ADD COLUMN {nom_colonne} {definition}")
 
     colonnes_commerciaux = {row["name"] for row in db.execute("PRAGMA table_info(commerciaux)")}
     if "objectif_ca_ht_brut" not in colonnes_commerciaux:
@@ -2204,6 +2243,209 @@ def charge_fixe_dict(row, ent):
 def enrichir_charge_fixe(db, row):
     ent = db.execute("SELECT * FROM entreprises WHERE id = ?", (row["entreprise_id"],)).fetchone()
     return charge_fixe_dict(row, ent)
+
+
+# ---------- Routes: suivi des mandats ----------
+#
+# Chaque mandat appartient à un commercial. Un commercial voit, crée, modifie et supprime
+# uniquement les siens ; l'admin et l'admin secondaire gèrent ceux de tous les commerciaux de
+# toutes les entreprises ; l'animateur consulte tout en lecture seule.
+
+SELECT_MANDATS = (
+    "SELECT m.*, c.nom AS commercial_nom FROM mandats m "
+    "LEFT JOIN commerciaux c ON c.id = m.commercial_id"
+)
+
+
+def mandat_dict(row):
+    return {
+        "id": row["id"],
+        "entreprise_id": row["entreprise_id"],
+        "commercial_id": row["commercial_id"],
+        "commercial_nom": row["commercial_nom"],
+        "marque": row["marque"],
+        "modele": row["modele"],
+        "prix_net_vendeur": row["prix_net_vendeur"],
+        "prix_affiche": row["prix_affiche"],
+        "date_dernier_appel": row["date_dernier_appel"],
+        "lien_etude": row["lien_etude"],
+        "commentaire_sharif": row["commentaire_sharif"],
+        "commentaire_orkhan": row["commentaire_orkhan"],
+        "date_entree_stock": row["date_entree_stock"],
+        "maj_le": row["maj_le"],
+        "maj_par": row["maj_par"],
+    }
+
+
+def lire_mandat(db, mandat_id):
+    return db.execute(SELECT_MANDATS + " WHERE m.id = ?", (mandat_id,)).fetchone()
+
+
+def parser_lien_etude(brut):
+    """Lien (URL) vers l'étude du véhicule. Facultatif ; « www.… » devient « https://www.… ».
+    Seuls les liens http(s) sont acceptés : le lien est cliquable dans l'application, un schéma
+    comme javascript: ou data: ne doit jamais pouvoir être enregistré."""
+    lien = (brut or "").strip()
+    if not lien:
+        return "", None
+    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", lien):
+        lien = "https://" + lien
+    if len(lien) > 2000 or not re.match(r"^https?://[^\s/$.?#][^\s]*$", lien, re.IGNORECASE):
+        return None, "Le lien de l'étude doit être une adresse web valide (http ou https)"
+    return lien, None
+
+
+def parser_prix(brut):
+    """Prix positif ou nul, virgule acceptée. Retourne None si invalide."""
+    try:
+        valeur = float(str(brut if brut not in (None, "") else 0).replace(",", "."))
+    except ValueError:
+        return None
+    return valeur if math.isfinite(valeur) else None
+
+
+def parser_mandat(data, db):
+    """Retourne (champs, erreur). Tous les champs sont relus à chaque enregistrement. Un
+    commercial est toujours propriétaire de ses mandats ; l'admin choisit le commercial
+    (l'entreprise en découle)."""
+    marque = (data.get("marque") or "").strip()
+    if not marque:
+        return None, "La marque est requise"
+    if g.user["role"] == "commercial":
+        commercial_id = g.user["commercial_id"]
+    else:
+        commercial_id = data.get("commercial_id")
+    try:
+        commercial_id = int(commercial_id)
+    except (TypeError, ValueError):
+        commercial_id = None
+    com = db.execute("SELECT * FROM commerciaux WHERE id = ?", (commercial_id,)).fetchone() if commercial_id else None
+    if com is None or com["supprime"]:
+        return None, "Commercial requis"
+
+    prix = parser_prix(data.get("prix_affiche"))
+    prix_net = parser_prix(data.get("prix_net_vendeur"))
+    if prix is None or prix_net is None:
+        return None, "Prix invalide"
+    if prix < 0 or prix_net < 0:
+        return None, "Le prix ne peut pas être négatif"
+
+    date_appel = (data.get("date_dernier_appel") or "").strip()
+    if date_appel:
+        try:
+            datetime.strptime(date_appel, "%Y-%m-%d")
+        except ValueError:
+            return None, "Date du dernier appel invalide (format AAAA-MM-JJ)"
+    date_entree = (data.get("date_entree_stock") or "").strip() or str(date.today())
+    try:
+        datetime.strptime(date_entree, "%Y-%m-%d")
+    except ValueError:
+        return None, "Date d'entrée en stock invalide (format AAAA-MM-JJ)"
+
+    lien, erreur_lien = parser_lien_etude(data.get("lien_etude"))
+    if erreur_lien:
+        return None, erreur_lien
+
+    return {
+        "entreprise_id": com["entreprise_id"],
+        "commercial_id": com["id"],
+        "marque": marque,
+        "modele": (data.get("modele") or "").strip(),
+        "prix_net_vendeur": prix_net,
+        "prix_affiche": prix,
+        "date_dernier_appel": date_appel,
+        "lien_etude": lien,
+        "commentaire_sharif": (data.get("commentaire_sharif") or "").strip(),
+        "commentaire_orkhan": (data.get("commentaire_orkhan") or "").strip(),
+        "date_entree_stock": date_entree,
+    }, None
+
+
+def auteur_maj():
+    """Nom affiché dans « Dernière mise à jour » : le nom de la fiche pour un commercial,
+    sinon le nom du compte (ou son identifiant)."""
+    if g.user["role"] == "commercial":
+        com = get_db().execute("SELECT nom FROM commerciaux WHERE id = ?", (g.user["commercial_id"],)).fetchone()
+        if com:
+            return com["nom"]
+    return g.user["nom"] or g.user["identifiant"] or ""
+
+
+def maintenant_utc():
+    return datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def mandat_modifiable(row):
+    """Admin / admin secondaire : tous les mandats. Commercial : uniquement les siens."""
+    if est_type_admin(g.user):
+        return True
+    return g.user["role"] == "commercial" and row["commercial_id"] == g.user["commercial_id"]
+
+
+@app.get("/api/mandats")
+@login_required
+def list_mandats():
+    db = get_db()
+    if g.user["role"] == "commercial":
+        rows = db.execute(
+            SELECT_MANDATS + " WHERE m.commercial_id = ? ORDER BY m.date_entree_stock, m.id", (g.user["commercial_id"],)
+        ).fetchall()
+    else:
+        rows = db.execute(SELECT_MANDATS + " ORDER BY m.date_entree_stock, m.id").fetchall()
+    return jsonify([mandat_dict(r) for r in rows])
+
+
+@app.post("/api/mandats")
+@ecriture_requise
+def create_mandat():
+    db = get_db()
+    champs, erreur = parser_mandat(request.get_json(silent=True) or {}, db)
+    if erreur:
+        return jsonify(error=erreur), 400
+    cur = db.execute(
+        """INSERT INTO mandats (entreprise_id, commercial_id, marque, modele, prix_net_vendeur, prix_affiche,
+           date_dernier_appel, lien_etude, commentaire_sharif, commentaire_orkhan, date_entree_stock, maj_le, maj_par)
+           VALUES (:entreprise_id, :commercial_id, :marque, :modele, :prix_net_vendeur, :prix_affiche,
+           :date_dernier_appel, :lien_etude, :commentaire_sharif, :commentaire_orkhan, :date_entree_stock,
+           :maj_le, :maj_par)""",
+        {**champs, "maj_le": maintenant_utc(), "maj_par": auteur_maj()},
+    )
+    db.commit()
+    return jsonify(mandat_dict(lire_mandat(db, cur.lastrowid))), 201
+
+
+@app.put("/api/mandats/<int:mandat_id>")
+@ecriture_requise
+def update_mandat(mandat_id):
+    db = get_db()
+    existant = db.execute("SELECT * FROM mandats WHERE id = ?", (mandat_id,)).fetchone()
+    if existant is None or not mandat_modifiable(existant):
+        return jsonify(error="Mandat introuvable"), 404
+    champs, erreur = parser_mandat(request.get_json(silent=True) or {}, db)
+    if erreur:
+        return jsonify(error=erreur), 400
+    db.execute(
+        """UPDATE mandats SET entreprise_id = :entreprise_id, commercial_id = :commercial_id, marque = :marque,
+           modele = :modele, prix_net_vendeur = :prix_net_vendeur, prix_affiche = :prix_affiche,
+           date_dernier_appel = :date_dernier_appel, lien_etude = :lien_etude,
+           commentaire_sharif = :commentaire_sharif, commentaire_orkhan = :commentaire_orkhan,
+           date_entree_stock = :date_entree_stock, maj_le = :maj_le, maj_par = :maj_par WHERE id = :id""",
+        {**champs, "id": mandat_id, "maj_le": maintenant_utc(), "maj_par": auteur_maj()},
+    )
+    db.commit()
+    return jsonify(mandat_dict(lire_mandat(db, mandat_id)))
+
+
+@app.delete("/api/mandats/<int:mandat_id>")
+@ecriture_requise
+def delete_mandat(mandat_id):
+    db = get_db()
+    existant = db.execute("SELECT * FROM mandats WHERE id = ?", (mandat_id,)).fetchone()
+    if existant is None or not mandat_modifiable(existant):
+        return jsonify(error="Mandat introuvable"), 404
+    db.execute("DELETE FROM mandats WHERE id = ?", (mandat_id,))
+    db.commit()
+    return jsonify(ok=True)
 
 
 @app.get("/api/charges-fixes")

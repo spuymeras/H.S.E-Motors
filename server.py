@@ -8,6 +8,7 @@ import sqlite3
 import secrets
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
@@ -1536,13 +1537,13 @@ def sauvegarder_retrocommission(db, dossier_id, retro_commercial_id, retro_role)
         )
 
 
-@app.post("/api/dossiers")
-@ecriture_requise
-def create_dossier():
-    data = request.get_json(silent=True) or {}
+def inserer_dossier(db, data):
+    """Valide et insère un dossier de vente SANS valider la transaction : le commit est fait par
+    l'appelant. Retourne (dossier_id, None) ou (None, réponse d'erreur). Partagé entre la création
+    d'un dossier et la transformation d'un mandat vendu en dossier (une seule transaction)."""
     commercial_id, err = resolve_commercial_id(data)
     if err:
-        return err
+        return None, err
 
     client = (data.get("client") or "").strip()
     voiture = (data.get("voiture") or "").strip()
@@ -1552,19 +1553,18 @@ def create_dossier():
     vente_livraison = float(data.get("vente_livraison") or 0)
     mandat_total = mandat_total_calcule(frais_intermediation, commission_agence, garantie_prix_vendu, vente_livraison)
     if not client or not voiture or mandat_total <= 0:
-        return jsonify(error="Client, voiture et mandat total (>0) sont requis"), 400
+        return None, (jsonify(error="Client, voiture et mandat total (>0) sont requis"), 400)
 
-    db = get_db()
     if not db.execute("SELECT 1 FROM commerciaux WHERE id = ?", (commercial_id,)).fetchone():
-        return jsonify(error="Commercial inconnu"), 400
+        return None, (jsonify(error="Commercial inconnu"), 400)
 
     role_commercial, retro_commercial_id, retro_role, erreur = parser_role_et_retrocommission(data, commercial_id, db)
     if erreur:
-        return erreur
+        return None, erreur
 
     moyen_paiement, erreur_moyen = parser_moyen_paiement(data, frais_intermediation)
     if erreur_moyen:
-        return jsonify(error=erreur_moyen), 400
+        return None, (jsonify(error=erreur_moyen), 400)
 
     cur = db.execute(
         """INSERT INTO dossiers
@@ -1589,8 +1589,18 @@ def create_dossier():
         ),
     )
     sauvegarder_retrocommission(db, cur.lastrowid, retro_commercial_id, retro_role)
+    return cur.lastrowid, None
+
+
+@app.post("/api/dossiers")
+@ecriture_requise
+def create_dossier():
+    db = get_db()
+    dossier_id, erreur = inserer_dossier(db, request.get_json(silent=True) or {})
+    if erreur:
+        return erreur
     db.commit()
-    row = db.execute("SELECT * FROM dossiers WHERE id = ?", (cur.lastrowid,)).fetchone()
+    row = db.execute("SELECT * FROM dossiers WHERE id = ?", (dossier_id,)).fetchone()
     return jsonify(enrich(db, [row])[0]), 201
 
 
@@ -2282,16 +2292,31 @@ def lire_mandat(db, mandat_id):
 
 
 def parser_lien_etude(brut):
-    """Lien (URL) vers l'étude du véhicule. Facultatif ; « www.… » devient « https://www.… ».
+    """Lien (URL) vers l'étude du véhicule. Facultatif. Tolère ce qu'on obtient en copiant-collant
+    depuis un téléphone ou une messagerie : caractères invisibles, guillemets, <…>, texte autour
+    (« Lien : https://… » -> on garde la première adresse), « www.… » ou « site.fr/page » sans
+    http (complétés en https://).
     Seuls les liens http(s) sont acceptés : le lien est cliquable dans l'application, un schéma
-    comme javascript: ou data: ne doit jamais pouvoir être enregistré."""
-    lien = (brut or "").strip()
-    if not lien:
+    comme javascript: ne doit jamais pouvoir être enregistré."""
+    texte = "".join(c for c in (brut or "") if unicodedata.category(c) != "Cf").replace("\u00a0", " ").strip()
+    if not texte:
         return "", None
-    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", lien):
+    erreur = "Le lien de l'étude doit être une adresse web valide (http ou https)"
+
+    trouve = re.search(r"(?:https?://|www\.)[^\s<>\"“”«»'‘’]+", texte, re.IGNORECASE)
+    if trouve:
+        lien = trouve.group(0).rstrip(".,;:!?")
+    elif re.search(r"\s", texte):
+        return None, erreur
+    else:
+        lien = texte.strip("<>\"'“”‘’«»")
+
+    if not re.match(r"^[a-z][a-z0-9+.-]*://", lien, re.IGNORECASE):
+        if re.match(r"^(javascript|data|vbscript|mailto|file|blob|tel|about|ftp)\s*:", lien, re.IGNORECASE):
+            return None, erreur
         lien = "https://" + lien
     if len(lien) > 2000 or not re.match(r"^https?://[^\s/$.?#][^\s]*$", lien, re.IGNORECASE):
-        return None, "Le lien de l'étude doit être une adresse web valide (http ou https)"
+        return None, erreur
     return lien, None
 
 
@@ -2446,6 +2471,28 @@ def delete_mandat(mandat_id):
     db.execute("DELETE FROM mandats WHERE id = ?", (mandat_id,))
     db.commit()
     return jsonify(ok=True)
+
+
+@app.post("/api/mandats/<int:mandat_id>/vendu")
+@ecriture_requise
+def mandat_vendu(mandat_id):
+    """Un mandat est vendu : le commercial complète le dossier de vente (client, plaque, montants…).
+    Le dossier est créé et le mandat retiré du suivi dans la MÊME transaction : jamais de mandat
+    perdu sans dossier, ni de dossier créé en double. Si le dossier est refusé, le mandat reste."""
+    db = get_db()
+    mandat = db.execute("SELECT * FROM mandats WHERE id = ?", (mandat_id,)).fetchone()
+    if mandat is None or not mandat_modifiable(mandat):
+        return jsonify(error="Mandat introuvable"), 404
+    data = request.get_json(silent=True) or {}
+    if est_type_admin(g.user):
+        data.setdefault("commercial_id", mandat["commercial_id"])
+    dossier_id, erreur = inserer_dossier(db, data)
+    if erreur:
+        return erreur
+    db.execute("DELETE FROM mandats WHERE id = ?", (mandat_id,))
+    db.commit()
+    row = db.execute("SELECT * FROM dossiers WHERE id = ?", (dossier_id,)).fetchone()
+    return jsonify(enrich(db, [row])[0]), 201
 
 
 @app.get("/api/charges-fixes")

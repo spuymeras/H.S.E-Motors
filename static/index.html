@@ -3978,7 +3978,7 @@ const fmtDateJour = (iso) => (iso ? iso.split("-").reverse().join("/") : "—");
 
 // Le second champ de commentaires porte le nom du commercial concerné : « Commentaires Orkhan »
 // sur le profil d'Orkhan, « Commentaires Titouan » sur celui de Titouan… (le premier reste
-// « Commentaires Sharif »).
+// « Commentaires Steven »).
 const libelleCommentairesCommercial = (nom) => (nom ? `Commentaires ${nom}` : "Commentaires du commercial");
 
 function SuiviMandat({ mandats, entreprises, commerciaux, peutToutVoir, peutModifier, nomCommercialConnecte, onRafraichir, onErreur, onVendu }) {
@@ -4103,7 +4103,7 @@ function SuiviMandat({ mandats, entreprises, commerciaux, peutToutVoir, peutModi
                 <th style={styles.th}>Modèle</th>
                 <th style={{ ...styles.th, textAlign: "right" }}>Prix net vendeur</th>
                 <th style={{ ...styles.th, textAlign: "right" }}>Prix affiché</th>
-                <th style={styles.th}>Commentaires Sharif</th>
+                <th style={styles.th}>Commentaires Steven</th>
                 <th style={styles.th}>{libelleEnteteCommentaires}</th>
                 <th style={styles.th}>Date du dernier appel</th>
                 <th style={styles.th}>Date entrée en stock</th>
@@ -4262,7 +4262,7 @@ function ModalMandat({ mandat, entreprises, commerciaux, choisirCommercial, nomC
           <input style={styles.input} type="number" step="any" min="0" inputMode="decimal" value={prix} onChange={(e) => setPrix(e.target.value)} placeholder="0" />
         </label>
         <label style={styles.champLabel}>
-          Commentaires Sharif
+          Commentaires Steven
           <textarea style={{ ...styles.input, minHeight: 64, resize: "vertical" }} value={comSharif} onChange={(e) => setComSharif(e.target.value)} placeholder="Ex: VRAI PRIX 12 000€ NV" />
         </label>
         <label style={styles.champLabel}>

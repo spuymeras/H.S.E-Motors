@@ -259,6 +259,19 @@ CREATE TABLE IF NOT EXISTS push_abonnements (
     dernier_succes TEXT
 );
 
+-- Notifications à lire dans l'appli (aujourd'hui : commentaires déposés sur un mandat). Une seule non lue par mandat.
+CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    commercial_id INTEGER NOT NULL,
+    mandat_id INTEGER NOT NULL,
+    type TEXT NOT NULL DEFAULT 'commentaire',
+    auteur TEXT NOT NULL,
+    vehicule TEXT NOT NULL DEFAULT '',
+    texte TEXT NOT NULL DEFAULT '',
+    cree_le TEXT NOT NULL,
+    lu_le TEXT
+);
+
 CREATE TABLE IF NOT EXISTS push_envois (
     cle TEXT PRIMARY KEY,
     envoye_le TEXT NOT NULL
@@ -2510,7 +2523,18 @@ def update_mandat(mandat_id):
            date_entree_stock = :date_entree_stock, maj_le = :maj_le, maj_par = :maj_par WHERE id = :id""",
         {**champs, "id": mandat_id, "maj_le": maintenant_utc(), "maj_par": auteur_maj()},
     )
+    # Mandat réattribué : les commentaires non lus de l'ancien commercial n'ont plus d'objet.
+    if existant["commercial_id"] != champs["commercial_id"]:
+        supprimer_notifications_mandat(db, mandat_id)
+    # Commentaire effacé : la trace non lue qui le citait n'a plus lieu d'être.
+    if not champs["commentaire_sharif"]:
+        db.execute("DELETE FROM notifications WHERE mandat_id = ? AND type = 'commentaire' AND lu_le IS NULL", (mandat_id,))
+    notification = None
+    if commentaire_a_notifier(existant, champs):
+        notification = enregistrer_notification_commentaire(db, mandat_id, champs)
     db.commit()
+    if notification:
+        envoyer_push_commentaire_apres_enregistrement(notification)
     return jsonify(mandat_dict(lire_mandat(db, mandat_id)))
 
 
@@ -2522,6 +2546,7 @@ def delete_mandat(mandat_id):
     if existant is None or not mandat_modifiable(existant):
         return jsonify(error="Mandat introuvable"), 404
     db.execute("DELETE FROM mandats WHERE id = ?", (mandat_id,))
+    supprimer_notifications_mandat(db, mandat_id)
     db.commit()
     return jsonify(ok=True)
 
@@ -2560,6 +2585,7 @@ def mandat_vendu(mandat_id):
     if erreur:
         return erreur
     db.execute("DELETE FROM mandats WHERE id = ?", (mandat_id,))
+    supprimer_notifications_mandat(db, mandat_id)
     db.commit()
     row = db.execute("SELECT * FROM dossiers WHERE id = ?", (dossier_id,)).fetchone()
     return jsonify(enrich(db, [row])[0]), 201
@@ -3402,19 +3428,170 @@ def mandats_a_rappeler_pour(db, user, aujourd_hui):
     return retards
 
 
+def commentaires_non_lus_pour(db, user):
+    """Commentaires non lus à afficher à cet utilisateur : seul un commercial en reçoit (les siens)."""
+    if user["role"] != "commercial":
+        return []
+    return db.execute(
+        "SELECT * FROM notifications WHERE commercial_id = ? AND lu_le IS NULL ORDER BY cree_le DESC, id DESC",
+        (user["commercial_id"],),
+    ).fetchall()
+
+
+def compter_a_traiter(db, user, aujourd_hui):
+    """Nombre affiché sur l'icône de l'appli : mandats à rappeler + commentaires non lus."""
+    return len(mandats_a_rappeler_pour(db, user, aujourd_hui)) + len(commentaires_non_lus_pour(db, user))
+
+
+def pluriel(n, singulier, pluriel_):
+    return f"{n} {singulier if n == 1 else pluriel_}"
+
+
 def payload_rappels(db, user, aujourd_hui, prefixe=""):
     retards = mandats_a_rappeler_pour(db, user, aujourd_hui)
-    n = len(retards)
-    if n == 0:
+    commentaires = commentaires_non_lus_pour(db, user)
+    n, c = len(retards), len(commentaires)
+    if n + c == 0:
         return None
-    noms = [r["nom"] for r in retards[:3]]
-    corps = ", ".join(noms) + (f" et {n - 3} autre{'s' if n - 3 > 1 else ''}" if n > 3 else "")
+    parties = []
+    if n:
+        parties.append(pluriel(n, "mandat à rappeler", "mandats à rappeler"))
+    if c:
+        parties.append(pluriel(c, "commentaire non lu", "commentaires non lus"))
+    noms = [r["nom"] for r in retards[:3]] if n else [x["vehicule"] for x in commentaires[:3]]
+    total = n if n else c
+    corps = ", ".join(noms) + (f" et {total - 3} autre{'s' if total - 3 > 1 else ''}" if total > 3 else "")
     return {
-        "titre": f"{prefixe}{n} mandat{'s' if n > 1 else ''} à rappeler",
+        "titre": prefixe + " · ".join(parties),
         "corps": corps,
-        "nombre": n,
+        "nombre": n + c,
         "url": "/?vue=notifications",
     }
+
+
+# ---------- Commentaire déposé sur un mandat : notification + trace ----------
+#
+# Quand « Commentaires Steven » est écrit ou modifié sur un mandat par quelqu'un d'autre que le
+# commercial concerné, celui-ci reçoit une notification sur son téléphone (avec le début du texte) et une
+# trace non lue dans la rubrique Notifications, jusqu'à ce qu'il la marque comme lue.
+
+NOM_COMMENTAIRE_ADMIN = os.environ.get("NOM_COMMENTAIRE_ADMIN") or "Steven"
+EXTRAIT_COMMENTAIRE_MAX = 120
+
+
+def extrait(texte, longueur=EXTRAIT_COMMENTAIRE_MAX):
+    texte = " ".join(str(texte or "").split())
+    return texte if len(texte) <= longueur else texte[: longueur - 1].rstrip() + "…"
+
+
+def commentaire_a_notifier(existant, champs):
+    """Vrai si le commentaire de l'admin vient d'être écrit ou modifié (non vide, différent de
+    l'ancien) par quelqu'un d'autre que le commercial propriétaire du mandat."""
+    nouveau = champs["commentaire_sharif"]
+    ancien = (existant["commentaire_sharif"] or "").strip()
+    auteur_est_le_commercial = g.user["role"] == "commercial" and g.user["commercial_id"] == champs["commercial_id"]
+    return bool(nouveau) and nouveau != ancien and not auteur_est_le_commercial
+
+
+def supprimer_notifications_mandat(db, mandat_id):
+    db.execute("DELETE FROM notifications WHERE mandat_id = ?", (mandat_id,))
+
+
+def enregistrer_notification_commentaire(db, mandat_id, champs):
+    """Crée (ou met à jour) la trace non lue du mandat : jamais deux lignes non lues pour le même mandat."""
+    vehicule = f"{champs['marque']} {champs['modele']}".strip()
+    texte = champs["commentaire_sharif"][:2000]
+    maintenant = maintenant_utc()
+    existante = db.execute(
+        "SELECT id FROM notifications WHERE mandat_id = ? AND type = 'commentaire' AND lu_le IS NULL", (mandat_id,)
+    ).fetchone()
+    if existante:
+        db.execute(
+            "UPDATE notifications SET commercial_id = ?, auteur = ?, vehicule = ?, texte = ?, cree_le = ? WHERE id = ?",
+            (champs["commercial_id"], NOM_COMMENTAIRE_ADMIN, vehicule, texte, maintenant, existante["id"]),
+        )
+    else:
+        db.execute(
+            """INSERT INTO notifications (commercial_id, mandat_id, type, auteur, vehicule, texte, cree_le)
+               VALUES (?, ?, 'commentaire', ?, ?, ?, ?)""",
+            (champs["commercial_id"], mandat_id, NOM_COMMENTAIRE_ADMIN, vehicule, texte, maintenant),
+        )
+    return {"commercial_id": champs["commercial_id"], "mandat_id": mandat_id, "auteur": NOM_COMMENTAIRE_ADMIN, "vehicule": vehicule, "texte": texte}
+
+
+def envoyer_push_commentaire(notification):
+    """Envoie la notification aux appareils du commercial. Ouvre sa propre connexion : prévu pour tourner
+    en arrière-plan, sans jamais ralentir ni faire échouer l'enregistrement du mandat."""
+    if webpush is None:
+        return 0
+    db = sqlite3.connect(DB_PATH, timeout=30)
+    db.row_factory = sqlite3.Row
+    try:
+        envoyes = 0
+        aujourd_hui = date_du_jour_paris()
+        for user in db.execute("SELECT * FROM utilisateurs WHERE role = 'commercial' AND commercial_id = ?", (notification["commercial_id"],)).fetchall():
+            payload = {
+                "titre": f"Commentaire de {notification['auteur']}",
+                "corps": f"{notification['vehicule']} : « {extrait(notification['texte'])} »",
+                "nombre": compter_a_traiter(db, user, aujourd_hui),
+                "url": "/?vue=notifications",
+                "tag": f"commentaire-mandat-{notification['mandat_id']}",  # une mise à jour remplace l'ancienne
+            }
+            envoyes += envoyer_a_utilisateur(db, user["id"], payload)
+        return envoyes
+    except Exception:
+        app.logger.exception("Échec de l'envoi de la notification de commentaire")
+        return 0
+    finally:
+        db.close()
+
+
+def envoyer_push_commentaire_apres_enregistrement(notification):
+    if app.config.get("PUSH_SYNCHRONE"):  # tests
+        envoyer_push_commentaire(notification)
+    else:
+        threading.Thread(target=envoyer_push_commentaire, args=(notification,), daemon=True).start()
+
+
+def notification_dict(row):
+    return {
+        "id": row["id"],
+        "mandat_id": row["mandat_id"],
+        "type": row["type"],
+        "auteur": row["auteur"],
+        "vehicule": row["vehicule"],
+        "texte": row["texte"],
+        "cree_le": row["cree_le"],
+    }
+
+
+@app.get("/api/notifications")
+@login_required
+def list_notifications():
+    return jsonify([notification_dict(r) for r in commentaires_non_lus_pour(get_db(), g.user)])
+
+
+@app.post("/api/notifications/<int:notification_id>/lu")
+@ecriture_requise
+def notification_lue(notification_id):
+    db = get_db()
+    row = db.execute("SELECT * FROM notifications WHERE id = ?", (notification_id,)).fetchone()
+    if row is None or g.user["role"] != "commercial" or row["commercial_id"] != g.user["commercial_id"]:
+        return jsonify(error="Notification introuvable"), 404
+    db.execute("UPDATE notifications SET lu_le = ? WHERE id = ? AND lu_le IS NULL", (maintenant_utc(), notification_id))
+    db.commit()
+    return jsonify(ok=True)
+
+
+@app.post("/api/notifications/tout-lire")
+@ecriture_requise
+def notifications_toutes_lues():
+    if g.user["role"] != "commercial":
+        return jsonify(ok=True)
+    db = get_db()
+    db.execute("UPDATE notifications SET lu_le = ? WHERE commercial_id = ? AND lu_le IS NULL", (maintenant_utc(), g.user["commercial_id"]))
+    db.commit()
+    return jsonify(ok=True)
 
 
 def envoyer_notification(abonnement, payload):

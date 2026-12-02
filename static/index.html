@@ -238,7 +238,7 @@
 <script type="text/babel" data-type="module" data-presets="react">
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { Car, TrendingUp, Users, LogOut, Plus, X, Pencil, Trash2, ShieldCheck, Search, RefreshCw, Target, Building2, Minimize2, Maximize2, Star, FileSpreadsheet, FileUp, Receipt, Wallet, PiggyBank, FastForward, Sun, Moon, Camera, Check, FileText, Download, Share2, ClipboardCheck, ExternalLink, LayoutDashboard, FolderOpen, FileSignature, Menu, Bell, UserSearch } from "lucide-react";
+import { Car, TrendingUp, Users, LogOut, Plus, X, Pencil, Trash2, ShieldCheck, Search, RefreshCw, Target, Building2, Minimize2, Maximize2, Star, FileSpreadsheet, FileUp, Receipt, Wallet, PiggyBank, FastForward, Sun, Moon, Camera, Check, FileText, Download, Share2, ClipboardCheck, ExternalLink, LayoutDashboard, FolderOpen, FileSignature, Menu, Bell, UserSearch, MessageSquare } from "lucide-react";
 
 // ---------- API ----------
 
@@ -344,6 +344,7 @@ export default function App() {
   const [retrocommissions, setRetrocommissions] = useState([]);
   const [avis, setAvis] = useState([]);
   const [mandats, setMandats] = useState([]);
+  const [notifications, setNotifications] = useState([]); // commentaires non lus (rubrique Notifications)
   const [recherches, setRecherches] = useState([]);
   const [menuOuvert, setMenuOuvert] = useState(false);
   const [nouvelleVersion, setNouvelleVersion] = useState(false);
@@ -481,6 +482,11 @@ export default function App() {
     setAvis(rows);
   }, []);
 
+  const chargerNotifications = useCallback(async () => {
+    const rows = await api("/api/notifications");
+    setNotifications(rows);
+  }, []);
+
   const chargerRecherches = useCallback(async () => {
     const rows = await api("/api/recherches-clients");
     setRecherches(rows);
@@ -498,7 +504,7 @@ export default function App() {
         setUtilisateur(me);
         const chargeurs = [chargerReferentiels(), chargerDossiers("toutes"), chargerDossiersTous(), chargerRefacturation(), chargerRetrocommissions(), chargerAvis()];
         if (me.role === "admin" || me.role === "admin_secondaire") chargeurs.push(chargerChargesFixes());
-        chargeurs.push(chargerMandats(), chargerRecherches());
+        chargeurs.push(chargerMandats(), chargerRecherches(), chargerNotifications());
         await Promise.all(chargeurs);
       } catch {
         setUtilisateur(null);
@@ -506,7 +512,7 @@ export default function App() {
         setChargement(false);
       }
     })();
-  }, [chargerReferentiels, chargerDossiers, chargerDossiersTous, chargerRefacturation, chargerChargesFixes, chargerRetrocommissions, chargerAvis, chargerMandats, chargerRecherches]);
+  }, [chargerReferentiels, chargerDossiers, chargerDossiersTous, chargerRefacturation, chargerChargesFixes, chargerRetrocommissions, chargerAvis, chargerMandats, chargerRecherches, chargerNotifications]);
 
   useEffect(() => {
     if (!menuOuvert) return;
@@ -532,7 +538,7 @@ export default function App() {
     try {
       const chargeurs = [chargerReferentiels(), chargerDossiers("toutes"), chargerDossiersTous(), chargerRefacturation(), chargerRetrocommissions(), chargerAvis()];
       if (me.role === "admin" || me.role === "admin_secondaire") chargeurs.push(chargerChargesFixes());
-      chargeurs.push(chargerMandats(), chargerRecherches());
+      chargeurs.push(chargerMandats(), chargerRecherches(), chargerNotifications());
       await Promise.all(chargeurs);
     } finally {
       setChargement(false);
@@ -550,6 +556,7 @@ export default function App() {
     setRefacturationHisto({});
     setChargesFixes([]);
     setMandats([]);
+    setNotifications([]);
     setRecherches([]);
     setRetrocommissions([]);
     setAvis([]);
@@ -559,7 +566,7 @@ export default function App() {
   const rafraichir = async () => {
     const chargeurs = [chargerReferentiels(), chargerDossiers(entrepriseFiltre), chargerDossiersTous(), chargerRefacturation(), chargerRetrocommissions(), chargerAvis()];
     if (estAdmin) chargeurs.push(chargerChargesFixes());
-    chargeurs.push(chargerMandats(), chargerRecherches());
+    chargeurs.push(chargerMandats(), chargerRecherches(), chargerNotifications());
     await Promise.all(chargeurs);
   };
 
@@ -584,10 +591,10 @@ export default function App() {
   // s'affiche une fois les notifications autorisées (voir « Rappels sur ce téléphone »).
   useEffect(() => {
     if (!("setAppBadge" in navigator)) return;
-    const nombre = utilisateur ? mandats.filter((m) => joursSansRappel(m) > SEUIL_RAPPEL_JOURS).length : 0;
+    const nombre = utilisateur ? mandats.filter((m) => joursSansRappel(m) > SEUIL_RAPPEL_JOURS).length + notifications.length : 0;
     const maj = nombre > 0 ? navigator.setAppBadge(nombre) : navigator.clearAppBadge();
     if (maj && maj.catch) maj.catch(() => {});
-  }, [mandats, utilisateur?.id, jourAffiche]);
+  }, [mandats, notifications, utilisateur?.id, jourAffiche]);
 
   // Toucher une notification alors que l'appli est déjà ouverte : le service worker nous demande
   // d'afficher la rubrique Notifications.
@@ -597,6 +604,10 @@ export default function App() {
       if (e.data && e.data.type === "ouvrir-vue" && e.data.vue === "notifications") {
         setVue("notifications");
         setMenuOuvert(false);
+      }
+      // Une notification vient d'arriver pendant que l'appli est ouverte : on recharge les données tout de suite.
+      if (e.data && e.data.type === "donnees-a-jour" && rafraichirRef.current) {
+        Promise.resolve(rafraichirRef.current()).then(() => { derniereActualisation.current = Date.now(); }).catch(() => {});
       }
     };
     navigator.serviceWorker.addEventListener("message", surMessage);
@@ -768,11 +779,12 @@ export default function App() {
   // Pastille de la rubrique Notifications : mandats dont le dernier appel date de plus de 7 jours
   // (les mandats chargés sont déjà limités à ceux de l'utilisateur, ou à tous pour l'admin).
   const nbARappeler = mandats.filter((m) => joursSansRappel(m) > SEUIL_RAPPEL_JOURS).length;
+  const nbNotifications = nbARappeler + notifications.length; // + commentaires non lus
 
   // Rubriques du menu latéral, dans l'ordre d'affichage (les entrées réservées sont masquées).
   const entreesMenu = [
     { id: "tableau", libelle: "Tableau de bord", icone: LayoutDashboard },
-    { id: "notifications", libelle: "Notifications", icone: Bell, badge: nbARappeler },
+    { id: "notifications", libelle: "Notifications", icone: Bell, badge: nbNotifications },
     { id: "dossiers", libelle: "Dossiers", icone: FolderOpen },
     { id: "refacturation", libelle: "Refacturation", icone: Receipt },
     { id: "avis", libelle: "Avis Google", icone: Star },
@@ -818,7 +830,7 @@ export default function App() {
         actualisation={actualisation}
         theme={theme}
         onChangerTheme={setTheme}
-        nbNotifications={nbARappeler}
+        nbNotifications={nbNotifications}
       />
 
       <div style={vue === "mandats" || vue === "recherches" ? { ...styles.corps, maxWidth: 1760 } : styles.corps} className="corps-page">
@@ -1069,6 +1081,8 @@ export default function App() {
             onRafraichir={chargerMandats}
             onErreur={setErreur}
             onVoirMandat={() => choisirVue("mandats")}
+            commentaires={notifications}
+            onCommentairesChange={chargerNotifications}
           />
         )}
 
@@ -4652,7 +4666,17 @@ function RappelsTelephone({ onErreur }) {
 
 // ---------- Notifications : mandats à rappeler ----------
 
-function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutModifier, onRafraichir, onErreur, onVoirMandat }) {
+// « il y a 5 min », « il y a 3 h », « hier », « 12/11/2026 » pour une date UTC « AAAA-MM-JJ hh:mm:ss ».
+function ilYa(iso) {
+  const minutes = Math.max(0, Math.round((Date.now() - new Date(`${iso.replace(" ", "T")}Z`).getTime()) / 60000));
+  if (minutes < 1) return "à l'instant";
+  if (minutes < 60) return `il y a ${minutes} min`;
+  if (minutes < 24 * 60) return `il y a ${Math.round(minutes / 60)} h`;
+  if (minutes < 48 * 60) return "hier";
+  return new Date(`${iso.replace(" ", "T")}Z`).toLocaleDateString("fr-FR");
+}
+
+function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutModifier, onRafraichir, onErreur, onVoirMandat, commentaires, onCommentairesChange }) {
   const [entrepriseFiltre, setEntrepriseFiltre] = useState("toutes");
   const [commercialFiltre, setCommercialFiltre] = useState("tous");
   const [enCours, setEnCours] = useState(null);
@@ -4666,6 +4690,30 @@ function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutMo
   const commerciauxFiltrables = commerciaux.filter((c) => entrepriseFiltre === "toutes" || String(c.entreprise_id) === String(entrepriseFiltre));
   const nbPour = (c) => aRappeler.filter((m) => m.commercial_id === c.id).length;
   const nomEntreprise = (id) => entreprises.find((e) => e.id === id);
+
+  const marquerLu = async (n) => {
+    setEnCours(`c${n.id}`);
+    try {
+      await api(`/api/notifications/${n.id}/lu`, { method: "POST" });
+      await onCommentairesChange();
+    } catch (e) {
+      onErreur(e.message);
+    } finally {
+      setEnCours(null);
+    }
+  };
+
+  const toutMarquerLu = async () => {
+    setEnCours("tout");
+    try {
+      await api("/api/notifications/tout-lire", { method: "POST" });
+      await onCommentairesChange();
+    } catch (e) {
+      onErreur(e.message);
+    } finally {
+      setEnCours(null);
+    }
+  };
 
   const relancer = async (m) => {
     setEnCours(m.id);
@@ -4682,6 +4730,50 @@ function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutMo
   return (
     <div style={{ maxWidth: 820 }}>
       <RappelsTelephone onErreur={onErreur} />
+
+      {commentaires.length > 0 && (
+        <div style={{ marginBottom: 26 }} data-section="commentaires">
+          <div style={styles.sectionHeader}>
+            <h2 style={styles.sectionTitre}>
+              Commentaires non lus <span style={{ color: "var(--accent)" }}>({commentaires.length})</span>
+            </h2>
+            {commentaires.length > 1 && peutModifier && (
+              <button type="button" style={styles.boutonSecondaire} disabled={enCours === "tout"} onClick={toutMarquerLu}>Tout marquer comme lu</button>
+            )}
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {commentaires.map((n) => (
+              <div
+                key={n.id}
+                data-commentaire-id={n.id}
+                style={{
+                  background: "color-mix(in srgb, var(--accent) 8%, var(--surface))", border: "1px solid color-mix(in srgb, var(--accent) 35%, var(--border))",
+                  borderLeft: "4px solid var(--accent)", borderRadius: 12, padding: "14px 16px",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, fontSize: 15, minWidth: 0 }}>
+                    <MessageSquare size={16} color="var(--accent)" style={{ flexShrink: 0 }} />
+                    <span>Commentaire de {n.auteur}</span>
+                  </div>
+                  <span style={{ color: "var(--text-muted)", fontSize: 12.5, whiteSpace: "nowrap" }}>{ilYa(n.cree_le)}</span>
+                </div>
+                <div style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 3 }}>{n.vehicule}</div>
+                <div style={{ fontSize: 14, marginTop: 8, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{n.texte}</div>
+                <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+                  {peutModifier && (
+                    <button type="button" data-action="marquer-lu" style={styles.boutonAjout} disabled={enCours === `c${n.id}`} onClick={() => marquerLu(n)}>
+                      <Check size={15} strokeWidth={2.5} /> {enCours === `c${n.id}` ? "Enregistrement…" : "Marquer comme lu"}
+                    </button>
+                  )}
+                  <button type="button" style={styles.boutonSecondaire} onClick={() => onVoirMandat(n)}>Voir le mandat</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {peutToutVoir && entreprises.length > 1 && (
         <FiltreEntreprises
           entreprises={entreprises}

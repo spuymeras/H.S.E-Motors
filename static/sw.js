@@ -71,9 +71,18 @@ self.addEventListener("push", (event) => {
       await self.registration.showNotification(d.titre || "H.S.E Motors", {
         body: d.corps || "",
         icon: "/icon-192.png",
-        tag: "mandats-a-rappeler", // une nouvelle notification remplace l'ancienne au lieu de s'empiler
+        // Une notification du même tag remplace la précédente au lieu de s'empiler : le résumé du matin a son
+        // tag, chaque commentaire de mandat a le sien (ses mises à jour remplacent l'ancien message).
+        tag: d.tag || "mandats-a-rappeler",
         data: { url: d.url || "/" },
       });
+      // L'appli est ouverte : on lui demande de recharger ses données pour afficher tout de suite la nouveauté.
+      try {
+        const fenetres = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+        fenetres.forEach((f) => f.postMessage({ type: "donnees-a-jour" }));
+      } catch {
+        // sans conséquence : l'actualisation automatique rattrapera
+      }
       if (nombre !== null && self.navigator && "setAppBadge" in self.navigator) {
         try {
           if (nombre > 0) await self.navigator.setAppBadge(nombre);

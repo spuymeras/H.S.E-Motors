@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import math
@@ -2400,6 +2401,20 @@ def maintenant_utc():
     return datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
 
 
+try:
+    from zoneinfo import ZoneInfo
+
+    FUSEAU_PARIS = ZoneInfo("Europe/Paris")
+except Exception:  # tzdata absent : on retombe sur la date du serveur
+    FUSEAU_PARIS = None
+
+
+def date_du_jour_paris():
+    """Date du jour en France : le serveur tourne en UTC, ce qui donnerait la veille entre
+    minuit et 1 h (2 h l'été) pour un commercial."""
+    return datetime.now(FUSEAU_PARIS).date() if FUSEAU_PARIS else date.today()
+
+
 def mandat_modifiable(row):
     """Admin / admin secondaire : tous les mandats. Commercial : uniquement les siens."""
     if est_type_admin(g.user):
@@ -2471,6 +2486,23 @@ def delete_mandat(mandat_id):
     db.execute("DELETE FROM mandats WHERE id = ?", (mandat_id,))
     db.commit()
     return jsonify(ok=True)
+
+
+@app.post("/api/mandats/<int:mandat_id>/relance")
+@ecriture_requise
+def mandat_relance(mandat_id):
+    """« Relance faite » : la date du dernier appel passe à aujourd'hui. Le mandat sort des
+    notifications « à rappeler » et y revient automatiquement 7 jours plus tard."""
+    db = get_db()
+    existant = db.execute("SELECT * FROM mandats WHERE id = ?", (mandat_id,)).fetchone()
+    if existant is None or not mandat_modifiable(existant):
+        return jsonify(error="Mandat introuvable"), 404
+    db.execute(
+        "UPDATE mandats SET date_dernier_appel = ?, maj_le = ?, maj_par = ? WHERE id = ?",
+        (str(date_du_jour_paris()), maintenant_utc(), auteur_maj(), mandat_id),
+    )
+    db.commit()
+    return jsonify(mandat_dict(lire_mandat(db, mandat_id)))
 
 
 @app.post("/api/mandats/<int:mandat_id>/vendu")
@@ -3047,9 +3079,34 @@ def supprimer_etat_des_lieux(edl_id):
 
 # ---------- Frontend ----------
 
+_version_app_cache = {"mtime": None, "valeur": ""}
+
+
+def version_app():
+    """Empreinte courte de la page de l'application. Elle change à chaque déploiement : chaque page
+    chargée la connaît (balise <meta>), et l'appli la compare à celle du serveur pour proposer
+    « Nouvelle version disponible » sans jamais recharger de force."""
+    chemin = Path(app.static_folder) / "index.html"
+    mtime = chemin.stat().st_mtime_ns
+    if _version_app_cache["mtime"] != mtime:
+        _version_app_cache["mtime"] = mtime
+        _version_app_cache["valeur"] = hashlib.sha256(chemin.read_bytes()).hexdigest()[:12]
+    return _version_app_cache["valeur"]
+
+
 @app.get("/")
 def index():
-    return send_from_directory(app.static_folder, "index.html")
+    html = (Path(app.static_folder) / "index.html").read_text(encoding="utf-8").replace("__APP_VERSION__", version_app())
+    reponse = Response(html, mimetype="text/html")
+    reponse.headers["Cache-Control"] = "no-cache"
+    return reponse
+
+
+@app.get("/api/version")
+def api_version():
+    reponse = jsonify(version=version_app())
+    reponse.headers["Cache-Control"] = "no-store"
+    return reponse
 
 
 # Exécuté à l'import du module : garantit que la base est prête à la fois en local

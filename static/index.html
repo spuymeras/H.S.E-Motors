@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="app-version" content="__APP_VERSION__">
 <title>H.S.E Motors — Centralisation multi-entreprises</title>
 
 <link rel="manifest" href="/manifest.webmanifest" />
@@ -104,6 +105,20 @@
   }
   .menu-deconnexion:hover { color: var(--text); border-color: var(--border-strong); }
   .menu-fond { display: none; }
+  .bandeau-version {
+    display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 12px; padding: 9px 16px;
+    background: color-mix(in srgb, var(--accent) 16%, var(--surface)); border-bottom: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+    font-size: 13px;
+  }
+  .bandeau-version button { font: 600 13px 'Inter', sans-serif; cursor: pointer; border-radius: 8px; }
+  .bandeau-version .recharger { padding: 6px 14px; border: none; background: var(--accent); color: var(--on-accent); }
+  .bandeau-version .plus-tard { display: inline-flex; padding: 5px; border: none; background: transparent; color: var(--text-muted); }
+  .menu-badge, .btn-menu-pastille {
+    min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--negative); color: #fff;
+    font: 700 11px 'Inter', sans-serif; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
+  }
+  .menu-badge { margin-left: auto; }
+  .btn-menu-pastille { position: absolute; top: -7px; right: -7px; min-width: 18px; height: 18px; font-size: 10px; padding: 0 4px; }
   /* Suivi mandat sur écran moyen : le menu se réduit à une colonne d'icônes pour laisser toute la
      largeur au tableau (14 colonnes). Sur les autres pages, le menu garde sa taille normale. */
   @media (min-width: 900px) and (max-width: 1699px) {
@@ -116,6 +131,7 @@
     .coque-mandats .menu-item[aria-current="page"]::before { left: -10px; }
     .coque-mandats .menu-utilisateur { padding: 12px 10px; align-items: center; }
     .coque-mandats .menu-deconnexion { padding: 9px; }
+    .coque-mandats .menu-badge { position: absolute; top: 3px; right: 6px; margin: 0; min-width: 16px; height: 16px; font-size: 10px; padding: 0 4px; }
   }
   .barre-haute {
     display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 28px;
@@ -126,6 +142,7 @@
   .barre-haute-droite { display: flex; align-items: center; gap: 10px; }
   .btn-menu-mobile, .barre-logo-mobile { display: none; }
   .btn-menu-mobile {
+    position: relative;
     align-items: center; justify-content: center; padding: 8px; background: transparent; border: 1px solid var(--border);
     border-radius: 8px; color: var(--text); cursor: pointer;
   }
@@ -218,7 +235,7 @@
 <script type="text/babel" data-type="module" data-presets="react">
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { Car, TrendingUp, Users, LogOut, Plus, X, Pencil, Trash2, ShieldCheck, Search, RefreshCw, Target, Building2, Minimize2, Maximize2, Star, FileSpreadsheet, FileUp, Receipt, Wallet, PiggyBank, FastForward, Sun, Moon, Camera, Check, FileText, Download, Share2, ClipboardCheck, ExternalLink, LayoutDashboard, FolderOpen, FileSignature, Menu } from "lucide-react";
+import { Car, TrendingUp, Users, LogOut, Plus, X, Pencil, Trash2, ShieldCheck, Search, RefreshCw, Target, Building2, Minimize2, Maximize2, Star, FileSpreadsheet, FileUp, Receipt, Wallet, PiggyBank, FastForward, Sun, Moon, Camera, Check, FileText, Download, Share2, ClipboardCheck, ExternalLink, LayoutDashboard, FolderOpen, FileSignature, Menu, Bell } from "lucide-react";
 
 // ---------- API ----------
 
@@ -243,6 +260,25 @@ const fmtEUR = (n) =>
 // Pourcentage d'objectif : en dessous de 100 %, on arrondit à l'inférieur pour ne jamais
 // afficher « 100 % » tant que l'objectif n'est pas réellement atteint.
 const fmtPourcentageObjectif = (p) => (p < 100 ? Math.floor(p) : Math.round(p));
+
+// Version de la page chargée (balise <meta> remplie par le serveur). Sans empreinte valide (ex. ouverture
+// directe de /index.html), la détection de nouvelle version est simplement désactivée.
+const VERSION_CHARGEE = document.querySelector('meta[name="app-version"]')?.content || "";
+const VERSION_VERIFIABLE = /^[0-9a-f]{12}$/.test(VERSION_CHARGEE);
+
+async function nouvelleVersionDisponible() {
+  if (!VERSION_VERIFIABLE) return false;
+  try {
+    const r = await api("/api/version");
+    return r.version !== VERSION_CHARGEE;
+  } catch {
+    return false;
+  }
+}
+
+// Actualisation automatique des données (sans recharger la page : aucune saisie n'est perdue).
+const INTERVALLE_ACTUALISATION_MS = 15 * 60 * 1000; // toutes les 15 minutes
+const ABSENCE_AVANT_ACTUALISATION_MS = 5 * 60 * 1000; // au retour sur l'appli, si la dernière actualisation date de plus de 5 min
 
 // ---------- Tableaux lisibles sur téléphone ----------
 // Recopie l'en-tête de chaque colonne dans l'attribut data-label des cellules pour que le CSS
@@ -306,6 +342,12 @@ export default function App() {
   const [avis, setAvis] = useState([]);
   const [mandats, setMandats] = useState([]);
   const [menuOuvert, setMenuOuvert] = useState(false);
+  const [nouvelleVersion, setNouvelleVersion] = useState(false);
+  const [, setJourAffiche] = useState(0); // force un nouveau rendu quand la date change (minuit)
+  const derniereActualisation = useRef(Date.now());
+  const jourCourant = useRef(new Date().toDateString());
+  const actualisationEnCours = useRef(false);
+  const rafraichirRef = useRef(null);
   const [entrepriseFiltre, setEntrepriseFiltre] = useState("toutes");
   const [commercialFiltre, setCommercialFiltre] = useState("tous");
   // Par défaut, l'app s'ouvre sur le mois en cours (pas "toutes les années/tous les
@@ -511,12 +553,58 @@ export default function App() {
     setActualisation(true);
     try {
       await rafraichir();
+      derniereActualisation.current = Date.now();
+      if (await nouvelleVersionDisponible()) setNouvelleVersion(true);
     } catch (e) {
       setErreur(e.message);
     } finally {
       setActualisation(false);
     }
   };
+
+  // Toujours la dernière version de rafraichir (elle dépend des filtres en cours).
+  rafraichirRef.current = rafraichir;
+
+  // Actualisation automatique : toutes les 15 min, au retour sur l'appli après une absence, et au
+  // changement de jour (le décompte « 7 jours » et la pastille de notifications se recalculent).
+  // Silencieuse : pas de pastille de chargement, pas de message d'erreur, et on saute le tour
+  // quand l'onglet est caché ou qu'une fenêtre de saisie est ouverte.
+  useEffect(() => {
+    if (!utilisateur) return undefined;
+    const actualiser = async () => {
+      if (document.hidden || actualisationEnCours.current || document.querySelector(".modale-ouverte")) return;
+      actualisationEnCours.current = true;
+      try {
+        await rafraichirRef.current();
+        derniereActualisation.current = Date.now();
+        if (await nouvelleVersionDisponible()) setNouvelleVersion(true);
+      } catch (e) {
+        if (e.message === "Non authentifié") setUtilisateur(null); // session expirée : retour à la connexion
+      } finally {
+        actualisationEnCours.current = false;
+      }
+    };
+    const verifierChangementDeJour = () => {
+      const jour = new Date().toDateString();
+      if (jour === jourCourant.current) return false;
+      jourCourant.current = jour;
+      setJourAffiche((n) => n + 1);
+      return true;
+    };
+    const surIntervalle = setInterval(actualiser, INTERVALLE_ACTUALISATION_MS);
+    const surMinute = setInterval(() => { if (verifierChangementDeJour()) actualiser(); }, 60 * 1000);
+    const surVisibilite = () => {
+      if (document.hidden) return;
+      const nouveauJour = verifierChangementDeJour();
+      if (nouveauJour || Date.now() - derniereActualisation.current > ABSENCE_AVANT_ACTUALISATION_MS) actualiser();
+    };
+    document.addEventListener("visibilitychange", surVisibilite);
+    return () => {
+      clearInterval(surIntervalle);
+      clearInterval(surMinute);
+      document.removeEventListener("visibilitychange", surVisibilite);
+    };
+  }, [utilisateur?.id]);
 
   if (chargement) {
     return <div style={styles.pageChargement}>Chargement…</div>;
@@ -639,9 +727,14 @@ export default function App() {
         }
       : null;
 
+  // Pastille de la rubrique Notifications : mandats dont le dernier appel date de plus de 7 jours
+  // (les mandats chargés sont déjà limités à ceux de l'utilisateur, ou à tous pour l'admin).
+  const nbARappeler = mandats.filter((m) => joursSansRappel(m) > SEUIL_RAPPEL_JOURS).length;
+
   // Rubriques du menu latéral, dans l'ordre d'affichage (les entrées réservées sont masquées).
   const entreesMenu = [
     { id: "tableau", libelle: "Tableau de bord", icone: LayoutDashboard },
+    { id: "notifications", libelle: "Notifications", icone: Bell, badge: nbARappeler },
     { id: "dossiers", libelle: "Dossiers", icone: FolderOpen },
     { id: "refacturation", libelle: "Refacturation", icone: Receipt },
     { id: "avis", libelle: "Avis Google", icone: Star },
@@ -672,6 +765,13 @@ export default function App() {
 
       <div className="coque-principale">
       <TickerBandeau entreprises={entreprises} dossiers={dossiersTous} />
+      {nouvelleVersion && (
+        <div className="bandeau-version" role="status">
+          <span>Une nouvelle version de l'application est disponible.</span>
+          <button type="button" className="recharger" onClick={() => window.location.reload()}>Recharger</button>
+          <button type="button" className="plus-tard" onClick={() => setNouvelleVersion(false)} aria-label="Plus tard" title="Plus tard"><X size={15} /></button>
+        </div>
+      )}
       <BarreHaute
         titre={entreesMenu.find((e) => e.id === vue)?.libelle || "H.S.E Motors"}
         onOuvrirMenu={() => setMenuOuvert(true)}
@@ -679,6 +779,7 @@ export default function App() {
         actualisation={actualisation}
         theme={theme}
         onChangerTheme={setTheme}
+        nbNotifications={nbARappeler}
       />
 
       <div style={vue === "mandats" ? { ...styles.corps, maxWidth: 1760 } : styles.corps} className="corps-page">
@@ -916,6 +1017,19 @@ export default function App() {
                 setErreur(e.message);
               }
             }}
+          />
+        )}
+
+        {vue === "notifications" && (
+          <Notifications
+            mandats={mandats}
+            entreprises={entreprises}
+            commerciaux={commerciaux}
+            peutToutVoir={peutToutVoir}
+            peutModifier={!estAnimateur}
+            onRafraichir={chargerMandats}
+            onErreur={setErreur}
+            onVoirMandat={() => choisirVue("mandats")}
           />
         )}
 
@@ -1287,6 +1401,7 @@ function MenuLateral({ entrees, vue, onChoisir, ouvert, onFermer, utilisateur, o
             >
               <Icone size={18} />
               <span className="menu-libelle">{e.libelle}</span>
+              {e.badge > 0 && <span className="menu-badge" aria-label={`${e.badge} à traiter`}>{e.badge}</span>}
             </button>
           );
         })}
@@ -1302,11 +1417,11 @@ function MenuLateral({ entrees, vue, onChoisir, ouvert, onFermer, utilisateur, o
   );
 }
 
-function BarreHaute({ titre, onOuvrirMenu, onActualiser, actualisation, theme, onChangerTheme }) {
+function BarreHaute({ titre, onOuvrirMenu, onActualiser, actualisation, theme, onChangerTheme, nbNotifications }) {
   return (
     <header className="barre-haute">
       <div className="barre-haute-gauche">
-        <button type="button" className="btn-menu-mobile" onClick={onOuvrirMenu} aria-label="Ouvrir le menu"><Menu size={20} /></button>
+        <button type="button" className="btn-menu-mobile" onClick={onOuvrirMenu} aria-label="Ouvrir le menu"><Menu size={20} />{nbNotifications > 0 && <span className="btn-menu-pastille">{nbNotifications}</span>}</button>
         <img src="/logo-icon.png" alt="" className="hse-logo barre-logo-mobile" />
         <h1 className="barre-titre">{titre}</h1>
       </div>
@@ -1861,7 +1976,7 @@ function ModalDossier({ dossier, estAdmin, commerciaux, utilisateur, onFermer, o
     (!retrocommissionActive || Boolean(retrocommissionCommercialId));
 
   return (
-    <div style={styles.modalFond} onClick={onFermer}>
+    <div className="modale-ouverte" style={styles.modalFond} onClick={onFermer}>
       <div style={styles.modalCarte} onClick={(e) => e.stopPropagation()}>
         <div style={styles.modalEnTete}>
           <h3 style={styles.modalTitre}>{estEdition ? "Modifier le dossier" : dossier.depuisMandat ? "Mandat vendu : compléter le dossier" : "Nouveau dossier"}</h3>
@@ -2450,7 +2565,7 @@ function ModalChargeFixe({ charge, entreprises, entrepriseIdParDefaut, onFermer,
   const valide = nom.trim() !== "" && Number(montant) > 0 && (estEdition || Boolean(entrepriseId));
 
   return (
-    <div style={styles.modalFond} onClick={onFermer}>
+    <div className="modale-ouverte" style={styles.modalFond} onClick={onFermer}>
       <div style={styles.modalCarte} onClick={(e) => e.stopPropagation()}>
         <div style={styles.modalEnTete}>
           <h3 style={styles.modalTitre}>{estEdition ? "Modifier la charge" : "Nouvelle charge"}</h3>
@@ -2611,7 +2726,7 @@ function ModalAvis({ commerciaux, dossiersTous, retrocommissions, estAdmin, util
   const valide = Boolean(commercialId) && Boolean(dossierId) && nomClient.trim() !== "";
 
   return (
-    <div style={styles.modalFond} onClick={onFermer}>
+    <div className="modale-ouverte" style={styles.modalFond} onClick={onFermer}>
       <div style={styles.modalCarte} onClick={(e) => e.stopPropagation()}>
         <div style={styles.modalEnTete}>
           <h3 style={styles.modalTitre}>Nouvel avis Google</h3>
@@ -3741,7 +3856,7 @@ function ModalAnimateur({ onFermer, onValider }) {
   const valide = nom.trim() !== "" && identifiant.trim() !== "" && motDePasse.trim() !== "";
 
   return (
-    <div style={styles.modalFond} onClick={onFermer}>
+    <div className="modale-ouverte" style={styles.modalFond} onClick={onFermer}>
       <div style={styles.modalCarte} onClick={(e) => e.stopPropagation()}>
         <div style={styles.modalEnTete}>
           <h3 style={styles.modalTitre}>Nouveau compte animateur</h3>
@@ -3791,7 +3906,7 @@ function ModalCommercial({ commercial, entreprises, onFermer, onValider }) {
     : nom.trim() !== "" && (tauxAuto || Number(taux) > 0) && identifiant.trim() !== "" && motDePasse.trim() !== "";
 
   return (
-    <div style={styles.modalFond} onClick={onFermer}>
+    <div className="modale-ouverte" style={styles.modalFond} onClick={onFermer}>
       <div style={styles.modalCarte} onClick={(e) => e.stopPropagation()}>
         <div style={styles.modalEnTete}>
           <h3 style={styles.modalTitre}>{estEdition ? "Modifier le commercial" : "Nouveau commercial"}</h3>
@@ -3915,7 +4030,7 @@ function ModalEntreprise({ entreprise, onFermer, onValider }) {
   const valide = nom.trim() !== "";
 
   return (
-    <div style={styles.modalFond} onClick={onFermer}>
+    <div className="modale-ouverte" style={styles.modalFond} onClick={onFermer}>
       <div style={styles.modalCarte} onClick={(e) => e.stopPropagation()}>
         <div style={styles.modalEnTete}>
           <h3 style={styles.modalTitre}>{estEdition ? "Modifier l'entreprise" : "Nouvelle entreprise"}</h3>
@@ -4249,7 +4364,7 @@ function ModalMandat({ mandat, entreprises, commerciaux, choisirCommercial, nomC
   const valide = marque.trim() !== "" && (!choisirCommercial || Boolean(commercialId)) && dateEntree !== "";
 
   return (
-    <div style={styles.modalFond} onClick={onFermer}>
+    <div className="modale-ouverte" style={styles.modalFond} onClick={onFermer}>
       <div style={styles.modalCarte} onClick={(e) => e.stopPropagation()}>
         <div style={styles.modalEnTete}>
           <h3 style={styles.modalTitre}>{estEdition ? "Modifier le mandat" : "Nouveau mandat"}</h3>
@@ -4335,6 +4450,132 @@ function ModalMandat({ mandat, entreprises, commerciaux, choisirCommercial, nomC
           {estEdition ? "Enregistrer les modifications" : "Ajouter le mandat"}
         </button>
       </div>
+    </div>
+  );
+}
+
+// ---------- Notifications : mandats à rappeler ----------
+
+function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutModifier, onRafraichir, onErreur, onVoirMandat }) {
+  const [entrepriseFiltre, setEntrepriseFiltre] = useState("toutes");
+  const [commercialFiltre, setCommercialFiltre] = useState("tous");
+  const [enCours, setEnCours] = useState(null);
+
+  // Tous les mandats (de l'utilisateur ou de tout le monde pour l'admin) dépassant le délai, les plus en retard d'abord.
+  const aRappeler = mandats
+    .filter((m) => joursSansRappel(m) > SEUIL_RAPPEL_JOURS)
+    .sort((a, b) => joursSansRappel(b) - joursSansRappel(a) || a.id - b.id);
+  const dansEntreprise = (m) => entrepriseFiltre === "toutes" || String(m.entreprise_id) === String(entrepriseFiltre);
+  const visibles = aRappeler.filter(dansEntreprise).filter((m) => commercialFiltre === "tous" || String(m.commercial_id) === commercialFiltre);
+  const commerciauxFiltrables = commerciaux.filter((c) => entrepriseFiltre === "toutes" || String(c.entreprise_id) === String(entrepriseFiltre));
+  const nbPour = (c) => aRappeler.filter((m) => m.commercial_id === c.id).length;
+  const nomEntreprise = (id) => entreprises.find((e) => e.id === id);
+
+  const relancer = async (m) => {
+    setEnCours(m.id);
+    try {
+      await api(`/api/mandats/${m.id}/relance`, { method: "POST" });
+      await onRafraichir();
+    } catch (e) {
+      onErreur(e.message);
+    } finally {
+      setEnCours(null);
+    }
+  };
+
+  return (
+    <div style={{ maxWidth: 820 }}>
+      {peutToutVoir && entreprises.length > 1 && (
+        <FiltreEntreprises
+          entreprises={entreprises}
+          entrepriseFiltre={entrepriseFiltre}
+          setEntrepriseFiltre={(v) => { setEntrepriseFiltre(v); setCommercialFiltre("tous"); }}
+        />
+      )}
+      {peutToutVoir && (
+        <div style={styles.filtreRangee}>
+          <select style={styles.selectFiltre} value={commercialFiltre} onChange={(e) => setCommercialFiltre(e.target.value)} aria-label="Filtrer par commercial">
+            <option value="tous">Tous les commerciaux ({aRappeler.filter(dansEntreprise).length})</option>
+            {commerciauxFiltrables.map((c) => (
+              <option key={c.id} value={String(c.id)}>{c.nom} ({nbPour(c)})</option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      <div style={styles.sectionHeader}>
+        <h2 style={styles.sectionTitre}>
+          Mandats à rappeler {visibles.length > 0 && <span style={{ color: "var(--negative)" }}>({visibles.length})</span>}
+        </h2>
+      </div>
+      <div style={{ ...styles.tauxAutoAide, marginTop: 0 }}>
+        Un mandat apparaît ici quand plus de {SEUIL_RAPPEL_JOURS} jours se sont écoulés depuis le dernier appel (ou depuis son entrée en stock
+        si aucun appel n'est noté). « Relance faite » remet le compteur à zéro : le mandat reviendra dans {SEUIL_RAPPEL_JOURS} jours.
+      </div>
+
+      {visibles.length === 0 ? (
+        <div style={styles.videEtat}>
+          {aRappeler.length === 0
+            ? `Rien à relancer : tous les mandats ont été rappelés il y a moins de ${SEUIL_RAPPEL_JOURS} jours.`
+            : "Rien à relancer pour ce filtre."}
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {visibles.map((m) => {
+            const jours = joursSansRappel(m);
+            const ent = nomEntreprise(m.entreprise_id);
+            return (
+              <div
+                key={m.id}
+                data-mandat-id={m.id}
+                style={{
+                  background: "color-mix(in srgb, var(--negative) 7%, var(--surface))", border: "1px solid color-mix(in srgb, var(--negative) 35%, var(--border))",
+                  borderLeft: "4px solid var(--negative)", borderRadius: 12, padding: "14px 16px",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, fontSize: 15 }}>{m.marque} {m.modele}</div>
+                    <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 3 }}>
+                      {m.date_dernier_appel
+                        ? `Dernier appel le ${fmtDateJour(m.date_dernier_appel)}`
+                        : `Jamais appelé · en stock depuis le ${fmtDateJour(m.date_entree_stock)}`}
+                      {peutToutVoir && m.commercial_nom ? ` · ${m.commercial_nom}` : ""}
+                      {peutToutVoir && entreprises.length > 1 && ent ? (
+                        <span style={{ marginLeft: 6 }}>
+                          <span style={{ ...styles.puceCouleur, background: ent.couleur, display: "inline-block", marginRight: 4 }} />{ent.nom}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <span style={{ color: "var(--negative)", fontWeight: 700, fontSize: 13.5, whiteSpace: "nowrap" }}>
+                    {m.date_dernier_appel ? `il y a ${jours} j` : `${jours} j sans appel`}
+                  </span>
+                </div>
+                {m.commentaire_orkhan && (
+                  <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 8, fontStyle: "italic", overflowWrap: "anywhere" }}>
+                    « {m.commentaire_orkhan} »
+                  </div>
+                )}
+                <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+                  {peutModifier && (
+                    <button
+                      type="button"
+                      data-action="relance-faite"
+                      disabled={enCours === m.id}
+                      onClick={() => relancer(m)}
+                      style={{ ...styles.boutonAjout, background: "var(--positive)", opacity: enCours === m.id ? 0.6 : 1 }}
+                    >
+                      <Check size={15} strokeWidth={2.5} /> {enCours === m.id ? "Enregistrement…" : "Relance faite"}
+                    </button>
+                  )}
+                  <button type="button" style={styles.boutonSecondaire} onClick={() => onVoirMandat(m)}>Voir le mandat</button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

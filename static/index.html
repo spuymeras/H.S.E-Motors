@@ -157,6 +157,9 @@
     .tableau-mandats td.col-actions { white-space: normal !important; min-width: 92px; }
     .tableau-mandats td.col-actions button { margin: 0 4px 4px 0 !important; white-space: nowrap; }
   }
+  /* Mandat à rappeler (plus de 7 jours sans appel) : toute la ligne passe au rouge. */
+  .tableau-mandats tr.mandat-a-rappeler { background: color-mix(in srgb, var(--negative) 17%, transparent); }
+  .tableau-mandats tr.mandat-a-rappeler td:first-child { box-shadow: inset 3px 0 0 var(--negative); }
   /* Écrans moyens (portables) : encore plus compact pour que tout reste visible d'un coup. */
   @media (min-width: 640px) and (max-width: 1460px) {
     .tableau-mandats th { padding: 8px 4px !important; font-size: 9.5px !important; letter-spacing: 0 !important; }
@@ -186,6 +189,8 @@
     .tableau-defilant td[data-label=""]::before { display: none; }
     .tableau-defilant td[colspan] { grid-column: 1 / -1; }
     .tableau-defilant td.col-commentaire { min-width: 0; grid-column: 1 / -1; }
+    .tableau-mandats tr.mandat-a-rappeler { background: color-mix(in srgb, var(--negative) 17%, var(--surface)); border-color: color-mix(in srgb, var(--negative) 55%, transparent) !important; }
+    .tableau-mandats tr.mandat-a-rappeler td:first-child { box-shadow: none; }
   }
   @keyframes tourner { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 </style>
@@ -3976,6 +3981,11 @@ function joursEnStock(dateEntree) {
 // AAAA-MM-JJ -> JJ/MM/AAAA, sans passer par Date (évite tout décalage de fuseau horaire).
 const fmtDateJour = (iso) => (iso ? iso.split("-").reverse().join("/") : "—");
 
+// Un mandat est « à rappeler » (ligne rouge) quand PLUS de 7 jours se sont écoulés depuis le
+// dernier appel ; tant qu'aucun appel n'est noté, le décompte part de l'entrée en stock.
+const SEUIL_RAPPEL_JOURS = 7;
+const joursSansRappel = (m) => joursEnStock(m.date_dernier_appel || m.date_entree_stock);
+
 // Le second champ de commentaires porte le nom du commercial concerné : « Commentaires Orkhan »
 // sur le profil d'Orkhan, « Commentaires Titouan » sur celui de Titouan… (le premier reste
 // « Commentaires Steven »).
@@ -4119,15 +4129,29 @@ function SuiviMandat({ mandats, entreprises, commerciaux, peutToutVoir, peutModi
               {affiches.map((m) => {
                 const ent = nomEntreprise(m.entreprise_id);
                 const jours = joursEnStock(m.date_entree_stock);
+                const sansRappel = joursSansRappel(m);
+                const aRappeler = sansRappel > SEUIL_RAPPEL_JOURS;
                 return (
-                  <tr key={m.id} style={styles.tr}>
+                  <tr
+                    key={m.id}
+                    className={aRappeler ? "mandat-a-rappeler" : undefined}
+                    style={styles.tr}
+                    title={aRappeler ? (m.date_dernier_appel ? `À rappeler : dernier appel il y a ${sansRappel} jours` : `À rappeler : aucun appel noté, ${sansRappel} jours depuis l'entrée en stock`) : undefined}
+                  >
                     <td className="nw" style={{ ...styles.td, fontWeight: 500 }}>{m.marque}</td>
                     <td className="mot" style={styles.td}>{m.modele || "—"}</td>
                     <td className="nw" style={{ ...styles.td, ...styles.mono, textAlign: "right" }}>{m.prix_net_vendeur > 0 ? fmtEUR(m.prix_net_vendeur) : "—"}</td>
                     <td className="nw" style={{ ...styles.td, ...styles.mono, textAlign: "right" }}>{fmtEUR(m.prix_affiche)}</td>
                     <td className="col-commentaire" style={{ ...styles.td, whiteSpace: "normal" }}>{m.commentaire_sharif || "—"}</td>
                     <td className="col-commentaire" data-libelle-fixe={libelleCommentairesCommercial(m.commercial_nom)} style={{ ...styles.td, whiteSpace: "normal" }}>{m.commentaire_orkhan || "—"}</td>
-                    <td className="nw" style={styles.td}>{fmtDateJour(m.date_dernier_appel)}</td>
+                    <td className="nw" style={styles.td}>
+                      {fmtDateJour(m.date_dernier_appel)}
+                      {aRappeler && (
+                        <div style={{ color: "var(--negative)", fontWeight: 600, fontSize: "0.92em" }}>
+                          {m.date_dernier_appel ? `il y a ${sansRappel} j` : "jamais appelé"}
+                        </div>
+                      )}
+                    </td>
                     <td className="nw" style={styles.td}>{fmtDateJour(m.date_entree_stock)}</td>
                     <td className="nw" style={{ ...styles.td, ...styles.mono, textAlign: "right", color: jours >= 60 ? "var(--negative)" : jours >= 30 ? "var(--accent)" : "var(--text)" }}>{jours} j</td>
                     <td className="nw" style={styles.td}>

@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import io
 import json
@@ -15,7 +16,7 @@ import urllib.request
 from datetime import date, datetime, timedelta
 from functools import wraps
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from flask import Flask, Response, g, jsonify, redirect, request, send_from_directory, session
 from openpyxl import Workbook
@@ -245,6 +246,22 @@ CREATE TABLE IF NOT EXISTS mandats (
     date_entree_stock TEXT NOT NULL,
     maj_le TEXT NOT NULL,
     maj_par TEXT NOT NULL DEFAULT ''
+);
+
+-- Appareils (téléphones, ordinateurs) inscrits aux rappels push, et journal des envois quotidiens.
+CREATE TABLE IF NOT EXISTS push_abonnements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    utilisateur_id INTEGER NOT NULL,
+    endpoint TEXT NOT NULL UNIQUE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    cree_le TEXT NOT NULL,
+    dernier_succes TEXT
+);
+
+CREATE TABLE IF NOT EXISTS push_envois (
+    cle TEXT PRIMARY KEY,
+    envoye_le TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS etats_des_lieux (
@@ -3077,6 +3094,258 @@ def supprimer_etat_des_lieux(edl_id):
     return jsonify(ok=True)
 
 
+# ---------- Notifications push (rappels sur téléphone) ----------
+#
+# Chaque appareil qui active les rappels s'inscrit auprès du service de notification d'Apple ou
+# de Google. Chaque matin (du lundi au samedi à 8 h 30, heure de Paris), le serveur envoie à chaque
+# personne inscrite le nombre de mandats à rappeler ; le service worker affiche la notification et
+# met le chiffre sur l'icône de l'appli. Sur iPhone, chaque envoi doit afficher une notification
+# visible (pas d'envoi « silencieux ») : on n'envoie donc que lorsqu'il y a quelque chose à dire.
+
+try:
+    from pywebpush import WebPushException, webpush
+except ImportError:  # bibliothèque absente : l'appli fonctionne, sans les rappels push
+    webpush = None
+    WebPushException = Exception
+
+PUSH_SUJET = os.environ.get("PUSH_SUJET") or "https://hse-motors.up.railway.app"
+PUSH_HEURE_ENVOI = (8, 30)
+PUSH_FIN_FENETRE_HEURE = 12  # un redémarrage tardif ne déclenche pas d'envoi après midi
+PUSH_MAX_APPAREILS_PAR_UTILISATEUR = 10
+# Seuls les vrais services de notification sont acceptés comme destination : sans cette liste, un
+# utilisateur connecté pourrait faire envoyer des requêtes du serveur vers une adresse quelconque.
+PUSH_HOTES_AUTORISES = (
+    ".push.apple.com", ".googleapis.com", ".push.services.mozilla.com", ".notify.windows.com",
+)
+
+_vapid_cache = {}
+
+
+def charger_vapid():
+    """Identité du serveur auprès d'Apple/Google (clés VAPID). Créées au premier besoin et gardées sur
+    le volume : elles survivent aux déploiements. La création est atomique (plusieurs workers)."""
+    if "vapid" in _vapid_cache:
+        return _vapid_cache["vapid"]
+    from cryptography.hazmat.primitives import serialization
+    from py_vapid import Vapid
+
+    chemin = DATA_DIR / "vapid_private.pem"
+    if not chemin.exists():
+        try:
+            fd = os.open(chemin, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            fd = None
+        if fd is not None:
+            nouveau = Vapid()
+            nouveau.generate_keys()
+            os.write(fd, nouveau.private_pem())
+            os.close(fd)
+    for _ in range(50):  # un autre worker peut être en train d'écrire le fichier
+        if chemin.exists() and chemin.stat().st_size > 0:
+            break
+        time.sleep(0.1)
+    vapid = Vapid.from_file(str(chemin))
+    brut = vapid.public_key.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    _vapid_cache["vapid"] = vapid
+    _vapid_cache["cle_publique"] = base64.urlsafe_b64encode(brut).rstrip(b"=").decode()
+    return vapid
+
+
+def cle_publique_vapid():
+    charger_vapid()
+    return _vapid_cache["cle_publique"]
+
+
+def endpoint_autorise(endpoint):
+    if not isinstance(endpoint, str) or len(endpoint) > 1000:
+        return False
+    try:
+        analyse = urlparse(endpoint)
+    except ValueError:
+        return False
+    hote = (analyse.hostname or "").lower()
+    return analyse.scheme == "https" and any(hote.endswith(s) or hote == s.lstrip(".") for s in PUSH_HOTES_AUTORISES)
+
+
+def mandats_a_rappeler_pour(db, user, aujourd_hui):
+    """Mêmes règles que la pastille de l'appli : plus de 7 jours depuis le dernier appel (ou depuis
+    l'entrée en stock). Un commercial voit les siens ; admin, admin secondaire et animateur, tous."""
+    if user["role"] == "commercial":
+        lignes = db.execute("SELECT * FROM mandats WHERE commercial_id = ?", (user["commercial_id"],)).fetchall()
+    else:
+        lignes = db.execute("SELECT * FROM mandats").fetchall()
+    retards = []
+    for m in lignes:
+        try:
+            reference = date.fromisoformat(m["date_dernier_appel"] or m["date_entree_stock"])
+        except (TypeError, ValueError):
+            continue
+        jours = (aujourd_hui - reference).days
+        if jours > 7:
+            retards.append({"nom": f"{m['marque']} {m['modele']}".strip(), "jours": jours})
+    retards.sort(key=lambda r: -r["jours"])
+    return retards
+
+
+def payload_rappels(db, user, aujourd_hui, prefixe=""):
+    retards = mandats_a_rappeler_pour(db, user, aujourd_hui)
+    n = len(retards)
+    if n == 0:
+        return None
+    noms = [r["nom"] for r in retards[:3]]
+    corps = ", ".join(noms) + (f" et {n - 3} autre{'s' if n - 3 > 1 else ''}" if n > 3 else "")
+    return {
+        "titre": f"{prefixe}{n} mandat{'s' if n > 1 else ''} à rappeler",
+        "corps": corps,
+        "nombre": n,
+        "url": "/?vue=notifications",
+    }
+
+
+def envoyer_notification(abonnement, payload):
+    """Retourne « ok », « expire » (abonnement à supprimer : appareil désinstallé ou autorisation retirée)
+    ou « erreur » (problème passager : on réessaiera au prochain envoi)."""
+    try:
+        webpush(
+            subscription_info={"endpoint": abonnement["endpoint"], "keys": {"p256dh": abonnement["p256dh"], "auth": abonnement["auth"]}},
+            data=json.dumps(payload, ensure_ascii=False),
+            vapid_private_key=charger_vapid(),
+            vapid_claims={"sub": PUSH_SUJET},
+            ttl=12 * 3600,
+            timeout=10,
+        )
+        return "ok"
+    except WebPushException as e:
+        statut = getattr(getattr(e, "response", None), "status_code", None)
+        if statut in (404, 410):
+            return "expire"
+        app.logger.warning("Échec d'envoi push (%s) : %s", statut, str(e)[:200])
+        return "erreur"
+    except Exception as e:  # réseau, clé, etc. : ne jamais faire tomber l'appelant
+        app.logger.warning("Échec d'envoi push : %s", str(e)[:200])
+        return "erreur"
+
+
+def envoyer_a_utilisateur(db, utilisateur_id, payload):
+    """Envoie à tous les appareils d'un utilisateur ; supprime ceux dont l'abonnement a expiré."""
+    envoyes = 0
+    for abo in db.execute("SELECT * FROM push_abonnements WHERE utilisateur_id = ?", (utilisateur_id,)).fetchall():
+        resultat = envoyer_notification(abo, payload)
+        if resultat == "ok":
+            envoyes += 1
+            db.execute("UPDATE push_abonnements SET dernier_succes = ? WHERE id = ?", (maintenant_utc(), abo["id"]))
+        elif resultat == "expire":
+            db.execute("DELETE FROM push_abonnements WHERE id = ?", (abo["id"],))
+    db.commit()
+    return envoyes
+
+
+def envoyer_rappels_du_matin(db, maintenant):
+    """Envoi quotidien. `maintenant` : date et heure de Paris. Le créneau du jour est réservé en base
+    avant l'envoi : avec plusieurs workers (ou un redémarrage), un seul envoie, une seule fois par jour."""
+    if webpush is None or maintenant.weekday() == 6:  # pas d'envoi le dimanche
+        return 0
+    minutes = maintenant.hour * 60 + maintenant.minute
+    if not (PUSH_HEURE_ENVOI[0] * 60 + PUSH_HEURE_ENVOI[1] <= minutes < PUSH_FIN_FENETRE_HEURE * 60):
+        return 0
+    cle = f"matin:{maintenant.date()}"
+    cur = db.execute("INSERT OR IGNORE INTO push_envois (cle, envoye_le) VALUES (?, ?)", (cle, maintenant_utc()))
+    db.execute("DELETE FROM push_envois WHERE envoye_le < ?", ((datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S"),))
+    db.commit()
+    if cur.rowcount == 0:
+        return 0
+    envoyes = 0
+    utilisateurs = db.execute(
+        "SELECT * FROM utilisateurs WHERE id IN (SELECT DISTINCT utilisateur_id FROM push_abonnements)"
+    ).fetchall()
+    for user in utilisateurs:
+        payload = payload_rappels(db, user, maintenant.date())
+        if payload:
+            envoyes += envoyer_a_utilisateur(db, user["id"], payload)
+    return envoyes
+
+
+def boucle_rappels_push():
+    while True:
+        time.sleep(60)
+        db = None
+        try:
+            db = sqlite3.connect(DB_PATH, timeout=30)
+            db.row_factory = sqlite3.Row
+            envoyer_rappels_du_matin(db, datetime.now(FUSEAU_PARIS) if FUSEAU_PARIS else datetime.now())
+        except Exception:
+            app.logger.exception("Échec de la tâche d'envoi des rappels")
+        finally:
+            if db is not None:
+                db.close()
+
+
+def demarrer_rappels_push():
+    if webpush is not None:
+        threading.Thread(target=boucle_rappels_push, daemon=True).start()
+
+
+@app.get("/api/push/config")
+@login_required
+def push_config():
+    if webpush is None:
+        return jsonify(disponible=False)
+    return jsonify(disponible=True, cle_publique=cle_publique_vapid())
+
+
+@app.post("/api/push/abonner")
+@login_required
+def push_abonner():
+    data = request.get_json(silent=True) or {}
+    cles = data.get("keys") if isinstance(data.get("keys"), dict) else {}
+    endpoint, p256dh, auth = data.get("endpoint"), cles.get("p256dh"), cles.get("auth")
+    if not endpoint_autorise(endpoint):
+        return jsonify(error="Service de notification non reconnu"), 400
+    if not all(isinstance(x, str) and 0 < len(x) <= 300 for x in (p256dh, auth)):
+        return jsonify(error="Clés d'abonnement invalides"), 400
+    db = get_db()
+    # Un même téléphone prêté à quelqu'un d'autre : l'abonnement passe au dernier utilisateur connecté.
+    db.execute(
+        """INSERT INTO push_abonnements (utilisateur_id, endpoint, p256dh, auth, cree_le) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(endpoint) DO UPDATE SET utilisateur_id = excluded.utilisateur_id, p256dh = excluded.p256dh,
+           auth = excluded.auth, cree_le = excluded.cree_le""",
+        (g.user["id"], endpoint, p256dh, auth, maintenant_utc()),
+    )
+    db.execute(
+        """DELETE FROM push_abonnements WHERE utilisateur_id = ? AND id NOT IN
+           (SELECT id FROM push_abonnements WHERE utilisateur_id = ? ORDER BY id DESC LIMIT ?)""",
+        (g.user["id"], g.user["id"], PUSH_MAX_APPAREILS_PAR_UTILISATEUR),
+    )
+    db.commit()
+    return jsonify(ok=True)
+
+
+@app.post("/api/push/desabonner")
+@login_required
+def push_desabonner():
+    endpoint = (request.get_json(silent=True) or {}).get("endpoint")
+    db = get_db()
+    db.execute("DELETE FROM push_abonnements WHERE endpoint = ? AND utilisateur_id = ?", (endpoint, g.user["id"]))
+    db.commit()
+    return jsonify(ok=True)
+
+
+@app.post("/api/push/test")
+@login_required
+def push_test():
+    """Notification d'essai vers les appareils de l'utilisateur connecté, avec ses vrais chiffres."""
+    if webpush is None:
+        return jsonify(error="Les rappels push ne sont pas disponibles sur ce serveur"), 503
+    db = get_db()
+    payload = payload_rappels(db, g.user, date_du_jour_paris(), prefixe="Test : ")
+    if payload is None:
+        payload = {"titre": "Rappels activés", "corps": "Aucun mandat à rappeler pour le moment.", "nombre": 0, "url": "/?vue=notifications"}
+    envoyes = envoyer_a_utilisateur(db, g.user["id"], payload)
+    if envoyes == 0:
+        return jsonify(error="Aucun appareil n'a reçu la notification : réactivez les rappels sur ce téléphone"), 409
+    return jsonify(ok=True, envoyes=envoyes)
+
+
 # ---------- Frontend ----------
 
 _version_app_cache = {"mtime": None, "valeur": ""}
@@ -3113,6 +3382,7 @@ def api_version():
 # (python3 server.py) et en production (gunicorn server:app, qui n'exécute jamais __main__).
 init_db()
 demarrer_synchro_google()
+demarrer_rappels_push()
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=8731, debug=True)

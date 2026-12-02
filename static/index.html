@@ -343,7 +343,7 @@ export default function App() {
   const [mandats, setMandats] = useState([]);
   const [menuOuvert, setMenuOuvert] = useState(false);
   const [nouvelleVersion, setNouvelleVersion] = useState(false);
-  const [, setJourAffiche] = useState(0); // force un nouveau rendu quand la date change (minuit)
+  const [jourAffiche, setJourAffiche] = useState(0); // force un nouveau rendu quand la date change (minuit)
   const derniereActualisation = useRef(Date.now());
   const jourCourant = useRef(new Date().toDateString());
   const actualisationEnCours = useRef(false);
@@ -359,9 +359,12 @@ export default function App() {
   const [anneeFiltre, setAnneeFiltre] = useState(anneeCourante);
   const [moisFiltre, setMoisFiltre] = useState(moisCourant);
   const [rechercheTexte, setRechercheTexte] = useState("");
-  const [vue, setVue] = useState(() =>
-    new URLSearchParams(window.location.search).has("google") ? "equipe" : "tableau"
-  );
+  const [vue, setVue] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("google")) return "equipe";
+    if (params.get("vue") === "notifications") return "notifications"; // clic sur une notification push
+    return "tableau";
+  });
   const [modalDossier, setModalDossier] = useState(null); // null | {} | dossier existant
   const [mandatEnVente, setMandatEnVente] = useState(null); // mandat en cours de transformation en dossier de vente
   const [modalCommercial, setModalCommercial] = useState(null);
@@ -514,7 +517,8 @@ export default function App() {
 
   const handleConnexion = async (me) => {
     setUtilisateur(me);
-    setVue("tableau"); // on arrive toujours sur le tableau de bord
+    // On arrive toujours sur le tableau de bord, sauf si l'on vient de toucher une notification.
+    setVue(new URLSearchParams(window.location.search).get("vue") === "notifications" ? "notifications" : "tableau");
     setChargement(true);
     try {
       const chargeurs = [chargerReferentiels(), chargerDossiers("toutes"), chargerDossiersTous(), chargerRefacturation(), chargerRetrocommissions(), chargerAvis()];
@@ -564,6 +568,30 @@ export default function App() {
 
   // Toujours la dernière version de rafraichir (elle dépend des filtres en cours).
   rafraichirRef.current = rafraichir;
+
+  // Chiffre sur l'icône de l'appli (comme Messages ou Téléphone) : le nombre de mandats à rappeler. Il
+  // baisse à chaque « Relance faite », disparaît à zéro et s'efface à la déconnexion. Sur iPhone, il
+  // s'affiche une fois les notifications autorisées (voir « Rappels sur ce téléphone »).
+  useEffect(() => {
+    if (!("setAppBadge" in navigator)) return;
+    const nombre = utilisateur ? mandats.filter((m) => joursSansRappel(m) > SEUIL_RAPPEL_JOURS).length : 0;
+    const maj = nombre > 0 ? navigator.setAppBadge(nombre) : navigator.clearAppBadge();
+    if (maj && maj.catch) maj.catch(() => {});
+  }, [mandats, utilisateur?.id, jourAffiche]);
+
+  // Toucher une notification alors que l'appli est déjà ouverte : le service worker nous demande
+  // d'afficher la rubrique Notifications.
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return undefined;
+    const surMessage = (e) => {
+      if (e.data && e.data.type === "ouvrir-vue" && e.data.vue === "notifications") {
+        setVue("notifications");
+        setMenuOuvert(false);
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", surMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", surMessage);
+  }, []);
 
   // Actualisation automatique : toutes les 15 min, au retour sur l'appli après une absence, et au
   // changement de jour (le décompte « 7 jours » et la pastille de notifications se recalculent).
@@ -4454,6 +4482,151 @@ function ModalMandat({ mandat, entreprises, commerciaux, choisirCommercial, nomC
   );
 }
 
+// ---------- Rappels sur le téléphone (notifications push) ----------
+
+// Clé publique du serveur (base64url) -> octets, format attendu par pushManager.subscribe().
+function cleVersOctets(base64url) {
+  const base64 = (base64url + "=".repeat((4 - (base64url.length % 4)) % 4)).replace(/-/g, "+").replace(/_/g, "/");
+  const brut = atob(base64);
+  return Uint8Array.from([...brut].map((c) => c.charCodeAt(0)));
+}
+
+function RappelsTelephone({ onErreur }) {
+  // chargement | installer (iPhone hors écran d'accueil) | non-supporte | inactif | actif | bloque
+  const [etat, setEtat] = useState("chargement");
+  const [enCours, setEnCours] = useState(false);
+  const [message, setMessage] = useState("");
+
+  const verifier = useCallback(async () => {
+    const estIphone = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const installee = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+      // Sur iPhone, les notifications n'existent que dans l'appli ajoutée à l'écran d'accueil.
+      setEtat(estIphone && !installee ? "installer" : "non-supporte");
+      return;
+    }
+    if (Notification.permission === "denied") {
+      setEtat("bloque");
+      return;
+    }
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const abonnement = await reg.pushManager.getSubscription();
+      setEtat(abonnement && Notification.permission === "granted" ? "actif" : "inactif");
+    } catch {
+      setEtat("non-supporte");
+    }
+  }, []);
+
+  useEffect(() => { verifier(); }, [verifier]);
+
+  const activer = async () => {
+    setEnCours(true);
+    setMessage("");
+    try {
+      // L'autorisation doit être demandée directement au toucher du bouton (règle d'iOS).
+      const autorisation = await Notification.requestPermission();
+      if (autorisation !== "granted") {
+        setEtat(autorisation === "denied" ? "bloque" : "inactif");
+        return;
+      }
+      const config = await api("/api/push/config");
+      if (!config.disponible) throw new Error("Les rappels ne sont pas disponibles sur ce serveur");
+      const reg = await navigator.serviceWorker.ready;
+      const abonnement = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: cleVersOctets(config.cle_publique) });
+      await api("/api/push/abonner", { method: "POST", body: abonnement.toJSON() });
+      setEtat("actif");
+      setMessage("Rappels activés. Touchez « Envoyer un test » pour vérifier.");
+    } catch (e) {
+      onErreur(`Activation impossible : ${e.message}`);
+    } finally {
+      setEnCours(false);
+    }
+  };
+
+  const tester = async () => {
+    setEnCours(true);
+    setMessage("");
+    try {
+      await api("/api/push/test", { method: "POST" });
+      setMessage("Notification de test envoyée : elle arrive dans quelques secondes.");
+    } catch (e) {
+      onErreur(e.message);
+    } finally {
+      setEnCours(false);
+    }
+  };
+
+  const desactiver = async () => {
+    setEnCours(true);
+    setMessage("");
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const abonnement = await reg.pushManager.getSubscription();
+      if (abonnement) {
+        await api("/api/push/desabonner", { method: "POST", body: { endpoint: abonnement.endpoint } });
+        await abonnement.unsubscribe();
+      }
+      setEtat("inactif");
+    } catch (e) {
+      onErreur(e.message);
+    } finally {
+      setEnCours(false);
+    }
+  };
+
+  if (etat === "chargement") return null;
+  const carte = { background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 12, padding: "14px 16px", marginBottom: 18 };
+  const aide = { fontSize: 12.5, color: "var(--text-muted)", lineHeight: 1.5 };
+
+  return (
+    <div style={carte} data-rappels-etat={etat}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6, fontWeight: 600, fontSize: 14 }}>
+        <Bell size={16} color="var(--accent)" /> Rappels sur ce téléphone
+        {etat === "actif" && <span style={{ color: "var(--positive)", fontWeight: 600, fontSize: 12.5 }}>✓ activés</span>}
+      </div>
+
+      {etat === "installer" && (
+        <div style={aide}>
+          Pour recevoir les rappels et voir le nombre sur l'icône de l'appli, ajoutez d'abord l'appli à l'écran d'accueil : dans Safari,
+          touchez <strong>Partager</strong> puis <strong>« Sur l'écran d'accueil »</strong>. Ouvrez ensuite l'appli depuis sa nouvelle icône
+          et revenez sur cette page.
+        </div>
+      )}
+      {etat === "non-supporte" && <div style={aide}>Ce navigateur ne permet pas de recevoir les rappels sur le téléphone.</div>}
+      {etat === "bloque" && (
+        <div style={aide}>
+          Les notifications sont bloquées pour cette appli. Sur iPhone : Réglages → Notifications → H.S.E Motors → Autoriser les notifications,
+          puis revenez ici.
+        </div>
+      )}
+      {etat === "inactif" && (
+        <>
+          <div style={{ ...aide, marginBottom: 10 }}>
+            Recevez chaque matin (du lundi au samedi, à 8 h 30) le nombre de mandats à rappeler, avec un chiffre sur l'icône de l'appli qui
+            baisse à chaque relance faite.
+          </div>
+          <button type="button" data-action="activer-rappels" style={styles.boutonAjout} disabled={enCours} onClick={activer}>
+            <Bell size={15} /> {enCours ? "Activation…" : "Activer les rappels sur ce téléphone"}
+          </button>
+        </>
+      )}
+      {etat === "actif" && (
+        <>
+          <div style={{ ...aide, marginBottom: 10 }}>
+            Notification chaque matin à 8 h 30 (du lundi au samedi) s'il y a des mandats à rappeler. Le chiffre de l'icône suit vos relances.
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button type="button" data-action="tester-rappels" style={styles.boutonAjout} disabled={enCours} onClick={tester}>Envoyer un test</button>
+            <button type="button" data-action="desactiver-rappels" style={styles.boutonSecondaire} disabled={enCours} onClick={desactiver}>Désactiver</button>
+          </div>
+        </>
+      )}
+      {message && <div style={{ ...aide, color: "var(--positive)", marginTop: 8 }}>{message}</div>}
+    </div>
+  );
+}
+
 // ---------- Notifications : mandats à rappeler ----------
 
 function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutModifier, onRafraichir, onErreur, onVoirMandat }) {
@@ -4485,6 +4658,7 @@ function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutMo
 
   return (
     <div style={{ maxWidth: 820 }}>
+      <RappelsTelephone onErreur={onErreur} />
       {peutToutVoir && entreprises.length > 1 && (
         <FiltreEntreprises
           entreprises={entreprises}

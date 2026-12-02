@@ -52,3 +52,55 @@ self.addEventListener("fetch", (event) => {
       .catch(() => caches.match(event.request).then((r) => r || caches.match("/")))
   );
 });
+
+// ---------- Notifications push : rappels de mandats ----------
+// Le serveur envoie { titre, corps, nombre, url }. Sur iPhone, chaque message reçu DOIT afficher une
+// notification visible, sinon iOS retire l'abonnement : on affiche toujours, puis on met à jour le
+// chiffre de l'icône (nombre > 0 : chiffre ; nombre = 0 : on l'efface).
+
+self.addEventListener("push", (event) => {
+  let d = {};
+  try {
+    d = event.data ? event.data.json() : {};
+  } catch {
+    d = { titre: "H.S.E Motors", corps: event.data ? event.data.text() : "" };
+  }
+  const nombre = Number.isFinite(d.nombre) ? d.nombre : null;
+  event.waitUntil(
+    (async () => {
+      await self.registration.showNotification(d.titre || "H.S.E Motors", {
+        body: d.corps || "",
+        icon: "/icon-192.png",
+        tag: "mandats-a-rappeler", // une nouvelle notification remplace l'ancienne au lieu de s'empiler
+        data: { url: d.url || "/" },
+      });
+      if (nombre !== null && self.navigator && "setAppBadge" in self.navigator) {
+        try {
+          if (nombre > 0) await self.navigator.setAppBadge(nombre);
+          else await self.navigator.clearAppBadge();
+        } catch {
+          // chiffre non autorisé sur cet appareil : sans conséquence
+        }
+      }
+    })()
+  );
+});
+
+// Toucher la notification ouvre (ou ramène au premier plan) l'appli sur les Notifications.
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const url = (event.notification.data && event.notification.data.url) || "/";
+  event.waitUntil(
+    (async () => {
+      const fenetres = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      for (const fenetre of fenetres) {
+        if ("focus" in fenetre) {
+          await fenetre.focus();
+          fenetre.postMessage({ type: "ouvrir-vue", vue: "notifications" });
+          return;
+        }
+      }
+      await self.clients.openWindow(url);
+    })()
+  );
+});

@@ -105,6 +105,9 @@
   }
   .menu-deconnexion:hover { color: var(--text); border-color: var(--border-strong); }
   .menu-fond { display: none; }
+  /* Formulaires à deux colonnes (une seule sur téléphone). */
+  .grille-formulaire { display: grid; grid-template-columns: 1fr 1fr; column-gap: 14px; }
+  @media (max-width: 639px) { .grille-formulaire { grid-template-columns: 1fr; } }
   .bandeau-version {
     display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 12px; padding: 9px 16px;
     background: color-mix(in srgb, var(--accent) 16%, var(--surface)); border-bottom: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
@@ -122,16 +125,16 @@
   /* Suivi mandat sur écran moyen : le menu se réduit à une colonne d'icônes pour laisser toute la
      largeur au tableau (14 colonnes). Sur les autres pages, le menu garde sa taille normale. */
   @media (min-width: 900px) and (max-width: 1699px) {
-    .coque-mandats .menu-lateral { width: 68px; }
-    .coque-mandats .menu-marque { padding: 18px 0; justify-content: center; }
-    .coque-mandats .menu-marque span, .coque-mandats .menu-libelle, .coque-mandats .menu-utilisateur-nom,
-    .coque-mandats .menu-utilisateur-role, .coque-mandats .menu-deconnexion-texte { display: none; }
-    .coque-mandats .menu-nav { padding: 6px 10px; }
-    .coque-mandats .menu-item { justify-content: center; padding: 12px 0; }
-    .coque-mandats .menu-item[aria-current="page"]::before { left: -10px; }
-    .coque-mandats .menu-utilisateur { padding: 12px 10px; align-items: center; }
-    .coque-mandats .menu-deconnexion { padding: 9px; }
-    .coque-mandats .menu-badge { position: absolute; top: 3px; right: 6px; margin: 0; min-width: 16px; height: 16px; font-size: 10px; padding: 0 4px; }
+    .coque-large .menu-lateral { width: 68px; }
+    .coque-large .menu-marque { padding: 18px 0; justify-content: center; }
+    .coque-large .menu-marque span, .coque-large .menu-libelle, .coque-large .menu-utilisateur-nom,
+    .coque-large .menu-utilisateur-role, .coque-large .menu-deconnexion-texte { display: none; }
+    .coque-large .menu-nav { padding: 6px 10px; }
+    .coque-large .menu-item { justify-content: center; padding: 12px 0; }
+    .coque-large .menu-item[aria-current="page"]::before { left: -10px; }
+    .coque-large .menu-utilisateur { padding: 12px 10px; align-items: center; }
+    .coque-large .menu-deconnexion { padding: 9px; }
+    .coque-large .menu-badge { position: absolute; top: 3px; right: 6px; margin: 0; min-width: 16px; height: 16px; font-size: 10px; padding: 0 4px; }
   }
   .barre-haute {
     display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 28px;
@@ -164,27 +167,27 @@
   /* Suivi mandat sur ordinateur : toutes les colonnes tiennent dans la largeur de l'écran
      (cellules resserrées, texte à la ligne), sans défilement horizontal. */
   @media (min-width: 640px) {
-    .tableau-mandats { overflow-x: auto; }
-    .tableau-mandats table { min-width: 0 !important; width: 100%; }
-    .tableau-mandats th { padding: 10px 7px !important; font-size: 10.5px !important; letter-spacing: 0.2px !important; white-space: normal !important; line-height: 1.25; vertical-align: bottom; }
-    .tableau-mandats td { padding: 9px 7px !important; font-size: 12.5px !important; white-space: normal !important; overflow-wrap: anywhere; vertical-align: top; }
-    .tableau-mandats td.nw { white-space: nowrap !important; }
-    .tableau-mandats td.mot { overflow-wrap: normal; word-break: normal; min-width: 70px; }
-    .tableau-mandats td.col-commentaire { min-width: 120px; }
-    .tableau-mandats td.col-actions { white-space: normal !important; min-width: 92px; }
-    .tableau-mandats td.col-actions button { margin: 0 4px 4px 0 !important; white-space: nowrap; }
+    .tableau-compact { overflow-x: auto; }
+    .tableau-compact table { min-width: 0 !important; width: 100%; }
+    .tableau-compact th { padding: 10px 7px !important; font-size: 10.5px !important; letter-spacing: 0.2px !important; white-space: normal !important; line-height: 1.25; vertical-align: bottom; }
+    .tableau-compact td { padding: 9px 7px !important; font-size: 12.5px !important; white-space: normal !important; overflow-wrap: anywhere; vertical-align: top; }
+    .tableau-compact td.nw { white-space: nowrap !important; }
+    .tableau-compact td.mot { overflow-wrap: normal; word-break: normal; min-width: 70px; }
+    .tableau-compact td.col-commentaire { min-width: 120px; }
+    .tableau-compact td.col-actions { white-space: normal !important; min-width: 92px; }
+    .tableau-compact td.col-actions button { margin: 0 4px 4px 0 !important; white-space: nowrap; }
   }
   /* Mandat à rappeler (plus de 7 jours sans appel) : toute la ligne passe au rouge. */
-  .tableau-mandats tr.mandat-a-rappeler { background: color-mix(in srgb, var(--negative) 17%, transparent); }
-  .tableau-mandats tr.mandat-a-rappeler td:first-child { box-shadow: inset 3px 0 0 var(--negative); }
+  .tableau-compact tr.mandat-a-rappeler { background: color-mix(in srgb, var(--negative) 17%, transparent); }
+  .tableau-compact tr.mandat-a-rappeler td:first-child { box-shadow: inset 3px 0 0 var(--negative); }
   /* Écrans moyens (portables) : encore plus compact pour que tout reste visible d'un coup. */
   @media (min-width: 640px) and (max-width: 1460px) {
-    .tableau-mandats th { padding: 8px 4px !important; font-size: 9.5px !important; letter-spacing: 0 !important; }
-    .tableau-mandats td { padding: 8px 4px !important; font-size: 11.5px !important; }
-    .tableau-mandats td.col-commentaire { min-width: 90px; }
-    .tableau-mandats td.mot { min-width: 56px; }
-    .tableau-mandats td.col-actions { min-width: 78px; }
-    .tableau-mandats td.col-actions button { padding: 4px 7px !important; font-size: 11.5px !important; }
+    .tableau-compact th { padding: 8px 4px !important; font-size: 9.5px !important; letter-spacing: 0 !important; }
+    .tableau-compact td { padding: 8px 4px !important; font-size: 11.5px !important; }
+    .tableau-compact td.col-commentaire { min-width: 90px; }
+    .tableau-compact td.mot { min-width: 56px; }
+    .tableau-compact td.col-actions { min-width: 78px; }
+    .tableau-compact td.col-actions button { padding: 4px 7px !important; font-size: 11.5px !important; }
   }
   @media (max-width: 639px) {
     .tableau-defilant { overflow: visible !important; background: transparent !important; border: none !important; border-radius: 0 !important; }
@@ -206,8 +209,8 @@
     .tableau-defilant td[data-label=""]::before { display: none; }
     .tableau-defilant td[colspan] { grid-column: 1 / -1; }
     .tableau-defilant td.col-commentaire { min-width: 0; grid-column: 1 / -1; }
-    .tableau-mandats tr.mandat-a-rappeler { background: color-mix(in srgb, var(--negative) 17%, var(--surface)); border-color: color-mix(in srgb, var(--negative) 55%, transparent) !important; }
-    .tableau-mandats tr.mandat-a-rappeler td:first-child { box-shadow: none; }
+    .tableau-compact tr.mandat-a-rappeler { background: color-mix(in srgb, var(--negative) 17%, var(--surface)); border-color: color-mix(in srgb, var(--negative) 55%, transparent) !important; }
+    .tableau-compact tr.mandat-a-rappeler td:first-child { box-shadow: none; }
   }
   @keyframes tourner { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 </style>
@@ -235,7 +238,7 @@
 <script type="text/babel" data-type="module" data-presets="react">
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { Car, TrendingUp, Users, LogOut, Plus, X, Pencil, Trash2, ShieldCheck, Search, RefreshCw, Target, Building2, Minimize2, Maximize2, Star, FileSpreadsheet, FileUp, Receipt, Wallet, PiggyBank, FastForward, Sun, Moon, Camera, Check, FileText, Download, Share2, ClipboardCheck, ExternalLink, LayoutDashboard, FolderOpen, FileSignature, Menu, Bell } from "lucide-react";
+import { Car, TrendingUp, Users, LogOut, Plus, X, Pencil, Trash2, ShieldCheck, Search, RefreshCw, Target, Building2, Minimize2, Maximize2, Star, FileSpreadsheet, FileUp, Receipt, Wallet, PiggyBank, FastForward, Sun, Moon, Camera, Check, FileText, Download, Share2, ClipboardCheck, ExternalLink, LayoutDashboard, FolderOpen, FileSignature, Menu, Bell, UserSearch } from "lucide-react";
 
 // ---------- API ----------
 
@@ -341,6 +344,7 @@ export default function App() {
   const [retrocommissions, setRetrocommissions] = useState([]);
   const [avis, setAvis] = useState([]);
   const [mandats, setMandats] = useState([]);
+  const [recherches, setRecherches] = useState([]);
   const [menuOuvert, setMenuOuvert] = useState(false);
   const [nouvelleVersion, setNouvelleVersion] = useState(false);
   const [jourAffiche, setJourAffiche] = useState(0); // force un nouveau rendu quand la date change (minuit)
@@ -477,6 +481,11 @@ export default function App() {
     setAvis(rows);
   }, []);
 
+  const chargerRecherches = useCallback(async () => {
+    const rows = await api("/api/recherches-clients");
+    setRecherches(rows);
+  }, []);
+
   const chargerMandats = useCallback(async () => {
     const rows = await api("/api/mandats");
     setMandats(rows);
@@ -489,7 +498,7 @@ export default function App() {
         setUtilisateur(me);
         const chargeurs = [chargerReferentiels(), chargerDossiers("toutes"), chargerDossiersTous(), chargerRefacturation(), chargerRetrocommissions(), chargerAvis()];
         if (me.role === "admin" || me.role === "admin_secondaire") chargeurs.push(chargerChargesFixes());
-        chargeurs.push(chargerMandats());
+        chargeurs.push(chargerMandats(), chargerRecherches());
         await Promise.all(chargeurs);
       } catch {
         setUtilisateur(null);
@@ -497,7 +506,7 @@ export default function App() {
         setChargement(false);
       }
     })();
-  }, [chargerReferentiels, chargerDossiers, chargerDossiersTous, chargerRefacturation, chargerChargesFixes, chargerRetrocommissions, chargerAvis, chargerMandats]);
+  }, [chargerReferentiels, chargerDossiers, chargerDossiersTous, chargerRefacturation, chargerChargesFixes, chargerRetrocommissions, chargerAvis, chargerMandats, chargerRecherches]);
 
   useEffect(() => {
     if (!menuOuvert) return;
@@ -523,7 +532,7 @@ export default function App() {
     try {
       const chargeurs = [chargerReferentiels(), chargerDossiers("toutes"), chargerDossiersTous(), chargerRefacturation(), chargerRetrocommissions(), chargerAvis()];
       if (me.role === "admin" || me.role === "admin_secondaire") chargeurs.push(chargerChargesFixes());
-      chargeurs.push(chargerMandats());
+      chargeurs.push(chargerMandats(), chargerRecherches());
       await Promise.all(chargeurs);
     } finally {
       setChargement(false);
@@ -541,6 +550,7 @@ export default function App() {
     setRefacturationHisto({});
     setChargesFixes([]);
     setMandats([]);
+    setRecherches([]);
     setRetrocommissions([]);
     setAvis([]);
     setVue("tableau");
@@ -549,7 +559,7 @@ export default function App() {
   const rafraichir = async () => {
     const chargeurs = [chargerReferentiels(), chargerDossiers(entrepriseFiltre), chargerDossiersTous(), chargerRefacturation(), chargerRetrocommissions(), chargerAvis()];
     if (estAdmin) chargeurs.push(chargerChargesFixes());
-    chargeurs.push(chargerMandats());
+    chargeurs.push(chargerMandats(), chargerRecherches());
     await Promise.all(chargeurs);
   };
 
@@ -769,6 +779,7 @@ export default function App() {
     { id: "edl", libelle: "États des lieux", icone: ClipboardCheck },
     peutToutVoir && { id: "equipe", libelle: "Équipe & entreprises", icone: Users },
     { id: "mandats", libelle: "Suivi mandat", icone: FileSignature },
+    { id: "recherches", libelle: "Recherche client", icone: UserSearch },
     estAdmin && { id: "charges", libelle: "Charges fixes", icone: Wallet },
   ].filter(Boolean);
 
@@ -779,7 +790,7 @@ export default function App() {
   };
 
   return (
-    <div style={styles.page} className={`coque${vue === "mandats" ? " coque-mandats" : ""}`}>
+    <div style={styles.page} className={`coque${vue === "mandats" || vue === "recherches" ? " coque-large" : ""}`}>
       <MenuLateral
         entrees={entreesMenu}
         vue={vue}
@@ -810,7 +821,7 @@ export default function App() {
         nbNotifications={nbARappeler}
       />
 
-      <div style={vue === "mandats" ? { ...styles.corps, maxWidth: 1760 } : styles.corps} className="corps-page">
+      <div style={vue === "mandats" || vue === "recherches" ? { ...styles.corps, maxWidth: 1760 } : styles.corps} className="corps-page">
         {erreur && (
           <div style={styles.bandeauErreur}>
             {erreur}
@@ -1076,6 +1087,18 @@ export default function App() {
               setMandatEnVente(m);
               setModalDossier({ commercial_id: m.commercial_id, voiture, depuisMandat: voiture });
             }}
+          />
+        )}
+
+        {vue === "recherches" && (
+          <RechercheClient
+            recherches={recherches}
+            entreprises={entreprises}
+            commerciaux={commerciaux}
+            peutToutVoir={peutToutVoir}
+            peutModifier={!estAnimateur}
+            onRafraichir={chargerRecherches}
+            onErreur={setErreur}
           />
         )}
 
@@ -4248,7 +4271,7 @@ function SuiviMandat({ mandats, entreprises, commerciaux, peutToutVoir, peutModi
       {affiches.length === 0 ? (
         <div style={styles.videEtat}>{mandats.length === 0 ? "Aucun mandat enregistré." : "Aucun mandat pour ce filtre."}</div>
       ) : (
-        <div className="tableau-defilant tableau-mandats" style={styles.tableauConteneur}>
+        <div className="tableau-defilant tableau-compact" style={styles.tableauConteneur}>
           <table style={styles.tableau}>
             <thead>
               <tr>
@@ -4750,6 +4773,293 @@ function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutMo
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+// ---------- Recherche client ----------
+
+const CARBURANTS_RECHERCHE = ["Essence", "Diesel", "Hybride", "Hybride rechargeable", "Électrique", "GPL", "Autre"];
+const BOITES_RECHERCHE = ["Manuelle", "Automatique"];
+
+// Date de création (UTC, « 2026-12-02 15:11:00 ») -> JJ/MM/AAAA, jour local.
+const fmtDateCreation = (iso) => (iso ? new Date(`${iso.replace(" ", "T")}Z`).toLocaleDateString("fr-FR") : "—");
+
+function RechercheClient({ recherches, entreprises, commerciaux, peutToutVoir, peutModifier, onRafraichir, onErreur }) {
+  const [modal, setModal] = useState(null); // null | {} | fiche existante
+  const [entrepriseFiltre, setEntrepriseFiltre] = useState("toutes");
+  const [commercialFiltre, setCommercialFiltre] = useState("tous");
+  const [recherche, setRecherche] = useState("");
+  const [tri, setTri] = useState("recent"); // recent | ancien | nom | prix | marque
+
+  const texte = recherche.trim().toLowerCase();
+  const affichees = recherches
+    .filter((r) => entrepriseFiltre === "toutes" || String(r.entreprise_id) === String(entrepriseFiltre))
+    .filter((r) => commercialFiltre === "tous" || String(r.commercial_id) === commercialFiltre)
+    .filter((r) => {
+      if (!texte) return true;
+      return [r.nom, r.prenom, r.telephone, r.marque, r.modele, r.carburant, r.boite, r.motorisation, r.couleur, r.commercial_nom, r.annee && String(r.annee)]
+        .some((v) => (v || "").toLowerCase().includes(texte));
+    })
+    .sort((a, b) => {
+      if (tri === "ancien") return a.cree_le.localeCompare(b.cree_le) || a.id - b.id;
+      if (tri === "nom") return `${a.nom} ${a.prenom}`.localeCompare(`${b.nom} ${b.prenom}`, "fr");
+      if (tri === "prix") return (b.prix ?? -1) - (a.prix ?? -1);
+      if (tri === "marque") return (a.marque || "￿").localeCompare(b.marque || "￿", "fr") || a.id - b.id;
+      return b.cree_le.localeCompare(a.cree_le) || b.id - a.id;
+    });
+
+  const commerciauxFiltrables = commerciaux.filter((c) => entrepriseFiltre === "toutes" || String(c.entreprise_id) === String(entrepriseFiltre));
+  const nomEntreprise = (id) => entreprises.find((e) => e.id === id);
+
+  const supprimer = async (r) => {
+    if (!confirm(`Supprimer la recherche de ${r.prenom} ${r.nom} ?`)) return;
+    try {
+      await api(`/api/recherches-clients/${r.id}`, { method: "DELETE" });
+      await onRafraichir();
+    } catch (e) {
+      onErreur(e.message);
+    }
+  };
+
+  return (
+    <div>
+      {peutToutVoir && entreprises.length > 1 && (
+        <FiltreEntreprises
+          entreprises={entreprises}
+          entrepriseFiltre={entrepriseFiltre}
+          setEntrepriseFiltre={(v) => { setEntrepriseFiltre(v); setCommercialFiltre("tous"); }}
+        />
+      )}
+      {peutToutVoir && (
+        <div style={styles.filtreRangee}>
+          <select style={styles.selectFiltre} value={commercialFiltre} onChange={(e) => setCommercialFiltre(e.target.value)} aria-label="Filtrer par commercial">
+            <option value="tous">Tous les commerciaux</option>
+            {commerciauxFiltrables.map((c) => (
+              <option key={c.id} value={String(c.id)}>{c.nom}</option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      <div style={styles.sectionHeader}>
+        <h2 style={styles.sectionTitre}>Recherches clients <span style={{ color: "var(--text-muted)", fontWeight: 500 }}>({affichees.length})</span></h2>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <select style={styles.selectFiltre} value={tri} onChange={(e) => setTri(e.target.value)} aria-label="Trier les recherches">
+            <option value="recent">Plus récentes d'abord</option>
+            <option value="ancien">Plus anciennes d'abord</option>
+            <option value="nom">Nom (A → Z)</option>
+            <option value="marque">Marque (A → Z)</option>
+            <option value="prix">Prix décroissant</option>
+          </select>
+          {peutModifier && (
+            <button style={styles.boutonAjout} data-action="nouvelle-recherche" onClick={() => setModal({})}>
+              <Plus size={16} strokeWidth={2.5} /> Nouvelle recherche
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div style={styles.rechercheConteneur}>
+        <Search size={15} color="var(--text-muted)" />
+        <input
+          style={styles.rechercheInput}
+          placeholder="Nom, téléphone, marque, modèle, couleur…"
+          value={recherche}
+          onChange={(e) => setRecherche(e.target.value)}
+        />
+      </div>
+
+      {affichees.length === 0 ? (
+        <div style={styles.videEtat}>{recherches.length === 0 ? "Aucune recherche client enregistrée." : "Aucune recherche pour ce filtre."}</div>
+      ) : (
+        <div className="tableau-defilant tableau-compact" style={styles.tableauConteneur}>
+          <table style={styles.tableau}>
+            <thead>
+              <tr>
+                <th style={styles.th}>Date</th>
+                <th style={styles.th}>Nom</th>
+                <th style={styles.th}>Prénom</th>
+                <th style={styles.th}>Téléphone</th>
+                <th style={styles.th}>Marque</th>
+                <th style={styles.th}>Modèle</th>
+                <th style={styles.th}>Carburant</th>
+                <th style={styles.th}>Boîte</th>
+                <th style={{ ...styles.th, textAlign: "right" }}>Année</th>
+                <th style={styles.th}>Motorisation</th>
+                <th style={{ ...styles.th, textAlign: "right" }}>Prix</th>
+                <th style={styles.th}>Couleur</th>
+                {peutToutVoir && <th style={styles.th}>Commercial</th>}
+                {peutToutVoir && entrepriseFiltre === "toutes" && entreprises.length > 1 && <th style={styles.th}>Entreprise</th>}
+                {peutModifier && <th style={styles.th}></th>}
+              </tr>
+            </thead>
+            <tbody>
+              {affichees.map((r) => {
+                const ent = nomEntreprise(r.entreprise_id);
+                return (
+                  <tr key={r.id} data-recherche-id={r.id} style={styles.tr}>
+                    <td className="nw" style={styles.td}>{fmtDateCreation(r.cree_le)}</td>
+                    <td className="nw" style={{ ...styles.td, fontWeight: 500 }}>{r.nom}</td>
+                    <td className="nw" style={styles.td}>{r.prenom}</td>
+                    <td className="nw" style={styles.td}>
+                      <a href={`tel:${r.telephone.replace(/[^0-9+]/g, "")}`} title="Appeler" style={{ color: "var(--accent)", textDecoration: "none", fontWeight: 500 }}>{r.telephone}</a>
+                    </td>
+                    <td className="nw" style={styles.td}>{r.marque || "—"}</td>
+                    <td className="mot" style={styles.td}>{r.modele || "—"}</td>
+                    <td className="nw" style={styles.td}>{r.carburant || "—"}</td>
+                    <td className="nw" style={styles.td}>{r.boite || "—"}</td>
+                    <td className="nw" style={{ ...styles.td, ...styles.mono, textAlign: "right" }}>{r.annee || "—"}</td>
+                    <td className="mot" style={styles.td}>{r.motorisation || "—"}</td>
+                    <td className="nw" style={{ ...styles.td, ...styles.mono, textAlign: "right" }}>{r.prix != null ? fmtEUR(r.prix) : "—"}</td>
+                    <td className="mot" style={styles.td}>{r.couleur || "—"}</td>
+                    {peutToutVoir && <td style={styles.td}>{r.commercial_nom || "—"}</td>}
+                    {peutToutVoir && entrepriseFiltre === "toutes" && entreprises.length > 1 && (
+                      <td style={styles.td}>
+                        <span style={styles.puceEntreprise}>
+                          <span style={{ ...styles.puceCouleur, background: ent?.couleur }} />
+                          {ent?.nom || "—"}
+                        </span>
+                      </td>
+                    )}
+                    {peutModifier && (
+                      <td className="col-actions" style={styles.td}>
+                        <button style={styles.boutonIcone} onClick={() => setModal(r)} title="Modifier"><Pencil size={14} /></button>
+                        <button style={styles.boutonIcone} onClick={() => supprimer(r)} title="Supprimer"><Trash2 size={14} /></button>
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {modal && (
+        <ModalRechercheClient
+          fiche={modal}
+          entreprises={entreprises}
+          commerciaux={commerciaux}
+          choisirCommercial={peutToutVoir}
+          commercialIdParDefaut={commercialFiltre !== "tous" ? Number(commercialFiltre) : commerciauxFiltrables[0]?.id}
+          onFermer={() => setModal(null)}
+          onValider={async (payload) => {
+            try {
+              onErreur(""); // efface l'erreur d'une tentative précédente
+              if (modal.id) {
+                await api(`/api/recherches-clients/${modal.id}`, { method: "PUT", body: payload });
+              } else {
+                await api("/api/recherches-clients", { method: "POST", body: payload });
+              }
+              setModal(null);
+              await onRafraichir();
+            } catch (e) {
+              onErreur(e.message);
+            }
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function ModalRechercheClient({ fiche, entreprises, commerciaux, choisirCommercial, commercialIdParDefaut, onFermer, onValider }) {
+  const estEdition = Boolean(fiche.id);
+  const [commercialId, setCommercialId] = useState(fiche.commercial_id || commercialIdParDefaut || commerciaux[0]?.id);
+  const [nom, setNom] = useState(fiche.nom || "");
+  const [prenom, setPrenom] = useState(fiche.prenom || "");
+  const [telephone, setTelephone] = useState(fiche.telephone || "");
+  const [marque, setMarque] = useState(fiche.marque || "");
+  const [modele, setModele] = useState(fiche.modele || "");
+  const [carburant, setCarburant] = useState(fiche.carburant || "");
+  const [boite, setBoite] = useState(fiche.boite || "");
+  const [annee, setAnnee] = useState(fiche.annee ?? "");
+  const [motorisation, setMotorisation] = useState(fiche.motorisation || "");
+  const [prix, setPrix] = useState(fiche.prix ?? "");
+  const [couleur, setCouleur] = useState(fiche.couleur || "");
+
+  // Seuls le nom, le prénom et le téléphone sont obligatoires (le serveur contrôle aussi le format du numéro).
+  const valide = nom.trim() !== "" && prenom.trim() !== "" && telephone.trim() !== "" && (!choisirCommercial || Boolean(commercialId));
+  const champ = (libelle, valeur, setValeur, options = {}) => (
+    <label style={styles.champLabel}>
+      {libelle}
+      <input style={styles.input} value={valeur} onChange={(e) => setValeur(e.target.value)} {...options} />
+    </label>
+  );
+  const liste = (libelle, valeur, setValeur, choix) => (
+    <label style={styles.champLabel}>
+      {libelle}
+      <select style={styles.select} value={valeur} onChange={(e) => setValeur(e.target.value)}>
+        <option value="">— Indifférent —</option>
+        {choix.map((c) => <option key={c} value={c}>{c}</option>)}
+      </select>
+    </label>
+  );
+
+  return (
+    <div className="modale-ouverte" style={styles.modalFond} onClick={onFermer}>
+      <div style={{ ...styles.modalCarte, width: 560, maxWidth: "94vw", boxSizing: "border-box" }} onClick={(e) => e.stopPropagation()}>
+        <div style={styles.modalEnTete}>
+          <h3 style={styles.modalTitre}>{estEdition ? "Modifier la recherche" : "Nouvelle recherche client"}</h3>
+          <button style={styles.modalFermer} onClick={onFermer}><X size={18} /></button>
+        </div>
+
+        {choisirCommercial && (
+          <label style={styles.champLabel}>
+            Commercial
+            <select value={commercialId} onChange={(e) => setCommercialId(Number(e.target.value))} style={styles.select}>
+              {commerciaux.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.nom}{entreprises.length > 1 ? ` — ${entreprises.find((e) => e.id === c.entreprise_id)?.nom || ""}` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
+        <div className="grille-formulaire">
+          {champ("Nom *", nom, setNom, { autoComplete: "off", placeholder: "Dupont" })}
+          {champ("Prénom *", prenom, setPrenom, { autoComplete: "off", placeholder: "Jean" })}
+        </div>
+        {champ("Numéro de téléphone *", telephone, setTelephone, { type: "tel", inputMode: "tel", autoComplete: "off", placeholder: "06 12 34 56 78" })}
+
+        <div className="grille-formulaire">
+          {champ("Marque", marque, setMarque, { placeholder: "Ex: Renault" })}
+          {champ("Modèle", modele, setModele, { placeholder: "Ex: Captur" })}
+          {liste("Carburant", carburant, setCarburant, CARBURANTS_RECHERCHE)}
+          {liste("Boîte", boite, setBoite, BOITES_RECHERCHE)}
+          {champ("Année", annee, setAnnee, { type: "number", inputMode: "numeric", min: 1950, placeholder: "Ex: 2019" })}
+          {champ("Prix (€)", prix, setPrix, { type: "number", inputMode: "decimal", step: "any", min: 0, placeholder: "Budget" })}
+          {champ("Motorisation", motorisation, setMotorisation, { placeholder: "Ex: 1.5 dCi 110 ch" })}
+          {champ("Couleur", couleur, setCouleur, { placeholder: "Ex: Gris" })}
+        </div>
+
+        <button
+          style={{ ...styles.boutonConnexion, opacity: valide ? 1 : 0.5, cursor: valide ? "pointer" : "not-allowed" }}
+          disabled={!valide}
+          data-action="enregistrer-recherche"
+          onClick={() =>
+            valide &&
+            onValider({
+              commercial_id: choisirCommercial ? commercialId : undefined,
+              nom: nom.trim(),
+              prenom: prenom.trim(),
+              telephone: telephone.trim(),
+              marque: marque.trim(),
+              modele: modele.trim(),
+              carburant,
+              boite,
+              annee: annee === "" ? null : Number(annee),
+              motorisation: motorisation.trim(),
+              prix: prix === "" ? null : Number(prix),
+              couleur: couleur.trim(),
+            })
+          }
+        >
+          {estEdition ? "Enregistrer les modifications" : "Ajouter la recherche"}
+        </button>
+      </div>
     </div>
   );
 }

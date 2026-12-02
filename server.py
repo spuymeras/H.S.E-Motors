@@ -264,6 +264,27 @@ CREATE TABLE IF NOT EXISTS push_envois (
     envoye_le TEXT NOT NULL
 );
 
+-- Recherches clients : ce que cherche un client (véhicule, budget) et comment le joindre.
+CREATE TABLE IF NOT EXISTS recherches_clients (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entreprise_id INTEGER NOT NULL REFERENCES entreprises(id),
+    commercial_id INTEGER REFERENCES commerciaux(id),
+    nom TEXT NOT NULL,
+    prenom TEXT NOT NULL,
+    telephone TEXT NOT NULL,
+    marque TEXT NOT NULL DEFAULT '',
+    modele TEXT NOT NULL DEFAULT '',
+    carburant TEXT NOT NULL DEFAULT '',
+    boite TEXT NOT NULL DEFAULT '',
+    annee INTEGER,
+    motorisation TEXT NOT NULL DEFAULT '',
+    prix REAL,
+    couleur TEXT NOT NULL DEFAULT '',
+    cree_le TEXT NOT NULL,
+    maj_le TEXT NOT NULL,
+    maj_par TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS etats_des_lieux (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     entreprise_id INTEGER NOT NULL,
@@ -3090,6 +3111,200 @@ def supprimer_etat_des_lieux(edl_id):
     _supprimer_fichiers_edl(edl_id)
     db = get_db()
     db.execute("DELETE FROM etats_des_lieux WHERE id = ?", (edl_id,))
+    db.commit()
+    return jsonify(ok=True)
+
+
+# ---------- Routes: recherche client ----------
+#
+# Fiche d'un client qui cherche un véhicule (ce qu'il veut, son budget, comment le joindre). Même
+# règle de droits que les mandats : un commercial voit, crée, modifie et supprime uniquement les
+# siennes ; l'admin et l'admin secondaire gèrent celles de tous ; l'animateur consulte en lecture seule.
+# Seuls le nom, le prénom et le téléphone sont obligatoires.
+
+CARBURANTS_RECHERCHE = ("Essence", "Diesel", "Hybride", "Hybride rechargeable", "Électrique", "GPL", "Autre")
+BOITES_RECHERCHE = ("Manuelle", "Automatique")
+SELECT_RECHERCHES = (
+    "SELECT r.*, c.nom AS commercial_nom FROM recherches_clients r "
+    "LEFT JOIN commerciaux c ON c.id = r.commercial_id"
+)
+
+
+def recherche_dict(row):
+    return {
+        "id": row["id"],
+        "entreprise_id": row["entreprise_id"],
+        "commercial_id": row["commercial_id"],
+        "commercial_nom": row["commercial_nom"],
+        "nom": row["nom"],
+        "prenom": row["prenom"],
+        "telephone": row["telephone"],
+        "marque": row["marque"],
+        "modele": row["modele"],
+        "carburant": row["carburant"],
+        "boite": row["boite"],
+        "annee": row["annee"],
+        "motorisation": row["motorisation"],
+        "prix": row["prix"],
+        "couleur": row["couleur"],
+        "cree_le": row["cree_le"],
+        "maj_le": row["maj_le"],
+        "maj_par": row["maj_par"],
+    }
+
+
+def lire_recherche(db, recherche_id):
+    return db.execute(SELECT_RECHERCHES + " WHERE r.id = ?", (recherche_id,)).fetchone()
+
+
+def parser_telephone(brut):
+    """Retourne (téléphone, erreur). Accepte les saisies habituelles (06 12 34 56 78, +33 6 12…,
+    06.12.34.56.78) ; il faut entre 8 et 15 chiffres. Le résultat ne contient que des caractères sûrs :
+    il sert de lien « appeler » cliquable dans l'appli."""
+    texte = " ".join(str(brut or "").split())
+    if not texte:
+        return None, "Le numéro de téléphone est requis"
+    if len(texte) > 25 or not re.fullmatch(r"\+?[0-9 .\-/()]+", texte):
+        return None, "Numéro de téléphone invalide"
+    if not 8 <= sum(c.isdigit() for c in texte) <= 15:
+        return None, "Numéro de téléphone invalide (8 à 15 chiffres)"
+    return texte, None
+
+
+def texte_libre(valeur, longueur=80):
+    return " ".join(str(valeur or "").split())[:longueur]
+
+
+def parser_recherche(data, db):
+    """Retourne (champs, erreur). Un commercial est toujours propriétaire de ses fiches ; l'admin
+    choisit le commercial (l'entreprise en découle)."""
+    nom, prenom = texte_libre(data.get("nom")), texte_libre(data.get("prenom"))
+    if not nom:
+        return None, "Le nom est requis"
+    if not prenom:
+        return None, "Le prénom est requis"
+    telephone, erreur_tel = parser_telephone(data.get("telephone"))
+    if erreur_tel:
+        return None, erreur_tel
+
+    if g.user["role"] == "commercial":
+        commercial_id = g.user["commercial_id"]
+    else:
+        commercial_id = data.get("commercial_id")
+    try:
+        commercial_id = int(commercial_id)
+    except (TypeError, ValueError):
+        commercial_id = None
+    com = db.execute("SELECT * FROM commerciaux WHERE id = ?", (commercial_id,)).fetchone() if commercial_id else None
+    if com is None or com["supprime"]:
+        return None, "Commercial requis"
+
+    carburant = (data.get("carburant") or "").strip()
+    if carburant and carburant not in CARBURANTS_RECHERCHE:
+        return None, "Carburant invalide"
+    boite = (data.get("boite") or "").strip()
+    if boite and boite not in BOITES_RECHERCHE:
+        return None, "Boîte de vitesses invalide"
+
+    annee = data.get("annee")
+    if annee not in (None, ""):
+        try:
+            annee = int(str(annee).strip())
+        except ValueError:
+            return None, "Année invalide"
+        if not 1950 <= annee <= date.today().year + 1:
+            return None, f"L'année doit être comprise entre 1950 et {date.today().year + 1}"
+    else:
+        annee = None
+
+    prix = data.get("prix")
+    if prix not in (None, ""):
+        prix = parser_prix(prix)
+        if prix is None:
+            return None, "Prix invalide"
+        if prix < 0:
+            return None, "Le prix ne peut pas être négatif"
+    else:
+        prix = None
+
+    return {
+        "entreprise_id": com["entreprise_id"],
+        "commercial_id": com["id"],
+        "nom": nom,
+        "prenom": prenom,
+        "telephone": telephone,
+        "marque": texte_libre(data.get("marque")),
+        "modele": texte_libre(data.get("modele")),
+        "carburant": carburant,
+        "boite": boite,
+        "annee": annee,
+        "motorisation": texte_libre(data.get("motorisation")),
+        "prix": prix,
+        "couleur": texte_libre(data.get("couleur"), 40),
+    }, None
+
+
+@app.get("/api/recherches-clients")
+@login_required
+def list_recherches():
+    db = get_db()
+    if g.user["role"] == "commercial":
+        rows = db.execute(
+            SELECT_RECHERCHES + " WHERE r.commercial_id = ? ORDER BY r.cree_le DESC, r.id DESC", (g.user["commercial_id"],)
+        ).fetchall()
+    else:
+        rows = db.execute(SELECT_RECHERCHES + " ORDER BY r.cree_le DESC, r.id DESC").fetchall()
+    return jsonify([recherche_dict(r) for r in rows])
+
+
+@app.post("/api/recherches-clients")
+@ecriture_requise
+def create_recherche():
+    db = get_db()
+    champs, erreur = parser_recherche(request.get_json(silent=True) or {}, db)
+    if erreur:
+        return jsonify(error=erreur), 400
+    maintenant = maintenant_utc()
+    cur = db.execute(
+        """INSERT INTO recherches_clients (entreprise_id, commercial_id, nom, prenom, telephone, marque, modele, carburant,
+           boite, annee, motorisation, prix, couleur, cree_le, maj_le, maj_par)
+           VALUES (:entreprise_id, :commercial_id, :nom, :prenom, :telephone, :marque, :modele, :carburant,
+           :boite, :annee, :motorisation, :prix, :couleur, :maintenant, :maintenant, :maj_par)""",
+        {**champs, "maintenant": maintenant, "maj_par": auteur_maj()},
+    )
+    db.commit()
+    return jsonify(recherche_dict(lire_recherche(db, cur.lastrowid))), 201
+
+
+@app.put("/api/recherches-clients/<int:recherche_id>")
+@ecriture_requise
+def update_recherche(recherche_id):
+    db = get_db()
+    existante = db.execute("SELECT * FROM recherches_clients WHERE id = ?", (recherche_id,)).fetchone()
+    if existante is None or not mandat_modifiable(existante):
+        return jsonify(error="Recherche introuvable"), 404
+    champs, erreur = parser_recherche(request.get_json(silent=True) or {}, db)
+    if erreur:
+        return jsonify(error=erreur), 400
+    db.execute(
+        """UPDATE recherches_clients SET entreprise_id = :entreprise_id, commercial_id = :commercial_id, nom = :nom,
+           prenom = :prenom, telephone = :telephone, marque = :marque, modele = :modele, carburant = :carburant,
+           boite = :boite, annee = :annee, motorisation = :motorisation, prix = :prix, couleur = :couleur,
+           maj_le = :maj_le, maj_par = :maj_par WHERE id = :id""",
+        {**champs, "id": recherche_id, "maj_le": maintenant_utc(), "maj_par": auteur_maj()},
+    )
+    db.commit()
+    return jsonify(recherche_dict(lire_recherche(db, recherche_id)))
+
+
+@app.delete("/api/recherches-clients/<int:recherche_id>")
+@ecriture_requise
+def delete_recherche(recherche_id):
+    db = get_db()
+    existante = db.execute("SELECT * FROM recherches_clients WHERE id = ?", (recherche_id,)).fetchone()
+    if existante is None or not mandat_modifiable(existante):
+        return jsonify(error="Recherche introuvable"), 404
+    db.execute("DELETE FROM recherches_clients WHERE id = ?", (recherche_id,))
     db.commit()
     return jsonify(ok=True)
 

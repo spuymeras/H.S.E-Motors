@@ -64,6 +64,15 @@ PHOTOS_OBLIGATOIRES = [
     ("avant_droit", "Avant droit"),
     ("arriere_gauche", "Arrière gauche"),
     ("arriere_droit", "Arrière droit"),
+    # Roues : pour chacune, la jante puis la mesure du pneu (profondeur de sculpture).
+    ("jante_avant_gauche", "Jante avant gauche"),
+    ("pneu_avant_gauche", "Mesure pneu avant gauche"),
+    ("jante_avant_droit", "Jante avant droit"),
+    ("pneu_avant_droit", "Mesure pneu avant droit"),
+    ("jante_arriere_gauche", "Jante arrière gauche"),
+    ("pneu_arriere_gauche", "Mesure pneu arrière gauche"),
+    ("jante_arriere_droit", "Jante arrière droit"),
+    ("pneu_arriere_droit", "Mesure pneu arrière droit"),
     ("compteur", "Compteur allumé (km et voyants)"),
     ("interieur_avant", "Intérieur avant"),
     ("interieur_arriere", "Intérieur arrière"),
@@ -71,7 +80,6 @@ PHOTOS_OBLIGATOIRES = [
 ]
 PHOTOS_FACULTATIVES = [
     ("toit", "Toit"),
-    ("jantes_pneus", "Jantes et pneus"),
     ("vin", "Plaque constructeur (VIN)"),
 ]
 

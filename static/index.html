@@ -5237,7 +5237,9 @@ function calculerManquantsEdl(modele, donnees, fichiers) {
   if (!v.plaque) m.push({ etape: 0, texte: "Plaque d'immatriculation" });
   if (!v.marque_modele) m.push({ etape: 0, texte: "Marque et modèle" });
   if (!v.km) m.push({ etape: 0, texte: "Kilométrage" });
+  else if (!/\d/.test(v.km)) m.push({ etape: 0, texte: "Kilométrage : indiquez un nombre" });
   if (!ven.nom) m.push({ etape: 0, texte: "Nom du vendeur" });
+  if (!ven.prenom) m.push({ etape: 0, texte: "Prénom du vendeur" });
   modele.photos_obligatoires.forEach((p) => {
     if (!fichiers.has(p.cle)) m.push({ etape: 1, texte: `Photo : ${p.libelle}` });
   });
@@ -5605,7 +5607,7 @@ function EtatDesLieuxFormulaire({ detail, modele, onTermine, onQuitter, onErreur
             <label style={edl.label}>Nom *
               <input style={edl.input} value={donnees.vendeur.nom} onChange={champ("vendeur", "nom")} autoComplete="off" />
             </label>
-            <label style={{ ...edl.label, marginBottom: 0 }}>Prénom
+            <label style={{ ...edl.label, marginBottom: 0 }}>Prénom *
               <input style={edl.input} value={donnees.vendeur.prenom} onChange={champ("vendeur", "prenom")} autoComplete="off" />
             </label>
           </div>

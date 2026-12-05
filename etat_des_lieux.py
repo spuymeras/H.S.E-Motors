@@ -222,7 +222,8 @@ def nettoyer_donnees(brut):
         "controles": controles,
         "precisions": precisions,
         "degats": degats,
-        "aucun_degat": bool(brut.get("aucun_degat")),
+        # « Aucun dégât » n'a de sens que s'il n'y a aucun dégât saisi : jamais les deux à la fois.
+        "aucun_degat": bool(brut.get("aucun_degat")) and not degats,
         "remarques": _texte(brut.get("remarques"), 1500),
         "refus_signature": bool(brut.get("refus_signature")),
         "motif_refus": _texte(brut.get("motif_refus"), 300),
@@ -243,8 +244,12 @@ def elements_manquants(donnees, fichiers_presents):
         manque.append("Marque et modèle")
     if not v["km"]:
         manque.append("Kilométrage")
+    elif not any(c.isdigit() for c in v["km"]):
+        manque.append("Kilométrage : indiquez un nombre")
     if not ven["nom"]:
         manque.append("Nom du vendeur")
+    if not ven["prenom"]:
+        manque.append("Prénom du vendeur")
 
     for cle, libelle in PHOTOS_OBLIGATOIRES:
         if cle not in fichiers_presents:

@@ -380,10 +380,11 @@ export default function App() {
   const [actualisation, setActualisation] = useState(false);
   const [exportEnCours, setExportEnCours] = useState(false);
 
-  // L'admin secondaire a les mêmes accès que l'admin, sauf les tarifs de
-  // refacturation et les charges fixes (voir estAdminPrincipal, réservé à ces
-  // deux points précis).
+  // L'admin secondaire a exactement les mêmes accès que l'admin (tarifs de refacturation, charges
+  // fixes, note et connexions Google, bénéfice…) : aDroitsComplets est vrai pour les deux. Seule la
+  // gestion des comptes admin secondaire reste réservée à l'admin principal (estAdminPrincipal).
   const estAdmin = utilisateur?.role === "admin" || utilisateur?.role === "admin_secondaire";
+  const aDroitsComplets = estAdmin;
   const estAdminPrincipal = utilisateur?.role === "admin";
   const estAnimateur = utilisateur?.role === "animateur";
   const peutToutVoir = estAdmin || estAnimateur;
@@ -845,7 +846,7 @@ export default function App() {
           <TableauDeBord
             utilisateur={utilisateur}
             estAdmin={estAdmin}
-            estAdminPrincipal={estAdminPrincipal}
+            aDroitsComplets={aDroitsComplets}
             peutToutVoir={peutToutVoir}
             entreprises={entreprises}
             commerciaux={commerciaux}
@@ -993,7 +994,7 @@ export default function App() {
         {vue === "refacturation" && (
           <Refacturation
             estAdmin={estAdmin}
-            estAdminPrincipal={estAdminPrincipal}
+            aDroitsComplets={aDroitsComplets}
             estAnimateur={estAnimateur}
             donnees={refacturation}
             onRafraichir={chargerRefacturation}
@@ -1053,6 +1054,7 @@ export default function App() {
             entreprises={entreprises}
             commerciaux={commerciaux}
             estAdmin={estAdmin}
+            aDroitsComplets={aDroitsComplets}
             estAdminPrincipal={estAdminPrincipal}
             onNotesEnregistrees={chargerReferentiels}
             onNouvelleEntreprise={() => setModalEntreprise({})}
@@ -1138,7 +1140,7 @@ export default function App() {
               entrepriseFiltre={entrepriseFiltre}
               onRafraichir={chargerChargesFixes}
               onErreur={setErreur}
-              peutModifier={estAdminPrincipal}
+              peutModifier={aDroitsComplets}
             />
           </>
         )}
@@ -2292,7 +2294,7 @@ const CATEGORIES_REFACTURATION = [
   { id: "leboncoin", label: "Leboncoin" },
 ];
 
-function Refacturation({ estAdmin, estAdminPrincipal, estAnimateur, donnees, onRafraichir }) {
+function Refacturation({ estAdmin, aDroitsComplets, estAnimateur, donnees, onRafraichir }) {
   const [categorie, setCategorie] = useState("call_center");
   const [erreur, setErreur] = useState("");
 
@@ -2365,7 +2367,7 @@ function Refacturation({ estAdmin, estAdminPrincipal, estAnimateur, donnees, onR
         <TableauRefacturationCompteur
           categorie={categorie}
           donnees={donnees}
-          estAdminPrincipal={estAdminPrincipal}
+          aDroitsComplets={aDroitsComplets}
           peutSaisirNombre={peutSaisirNombre}
           onEnregistrerNombre={enregistrerNombre}
           onEnregistrerTarif={enregistrerTarif}
@@ -2406,14 +2408,14 @@ function ChampMontantDiffere({ valeurInitiale, onValider, disabled, placeholder 
   );
 }
 
-function TableauRefacturationCompteur({ categorie, donnees, estAdminPrincipal, peutSaisirNombre, onEnregistrerNombre, onEnregistrerTarif }) {
+function TableauRefacturationCompteur({ categorie, donnees, aDroitsComplets, peutSaisirNombre, onEnregistrerNombre, onEnregistrerTarif }) {
   const cleNombre = categorie === "call_center" ? "nombre_call_center" : "nombre_leads_meta";
   const cleMontant = categorie === "call_center" ? "montant_call_center" : "montant_leads_meta";
   const prixUnitaire = donnees.tarifs[categorie] || 0;
 
   return (
     <div>
-      {estAdminPrincipal && (
+      {aDroitsComplets && (
         <div style={{ ...styles.tcaApercu, marginBottom: 16, maxWidth: 320 }}>
           <span>Prix unitaire (€)</span>
           <ChampMontantDiffere
@@ -2422,7 +2424,7 @@ function TableauRefacturationCompteur({ categorie, donnees, estAdminPrincipal, p
           />
         </div>
       )}
-      {!estAdminPrincipal && (
+      {!aDroitsComplets && (
         <div style={styles.tauxAutoAide}>Prix unitaire fixé par l'admin : {fmtEUR(prixUnitaire)}</div>
       )}
 
@@ -2859,7 +2861,7 @@ function ModalAvis({ commerciaux, dossiersTous, retrocommissions, estAdmin, util
 // ---------- Équipe & entreprises (admin) ----------
 
 function EquipeEtEntreprises({
-  entreprises, commerciaux, estAdmin, estAdminPrincipal, onNotesEnregistrees,
+  entreprises, commerciaux, estAdmin, aDroitsComplets, estAdminPrincipal, onNotesEnregistrees,
   onNouvelleEntreprise, onModifierEntreprise, onNouveauCommercial, onModifierCommercial, onSupprimerCommercial,
 }) {
   const nomEntreprise = (id) => entreprises.find((e) => e.id === id)?.nom || "—";
@@ -2943,8 +2945,9 @@ function EquipeEtEntreprises({
       </div>
 
       {estAdmin && <ComptesAnimateur />}
-      {estAdminPrincipal && <NotesGoogleManuelles entreprises={entreprises} onEnregistre={onNotesEnregistrees} />}
-      {estAdminPrincipal && <ConnexionsGoogle />}
+      {estAdminPrincipal && <ComptesAdminSecondaire />}
+      {aDroitsComplets && <NotesGoogleManuelles entreprises={entreprises} onEnregistre={onNotesEnregistrees} />}
+      {aDroitsComplets && <ConnexionsGoogle />}
     </div>
   );
 }
@@ -3282,7 +3285,7 @@ function EtoilesNote({ note }) {
   );
 }
 
-function TableauDeBord({ utilisateur, estAdmin, estAdminPrincipal, peutToutVoir, entreprises, commerciaux, dossiersTous, chargesFixes, refacturationHisto, avis, onVoirDossiers }) {
+function TableauDeBord({ utilisateur, estAdmin, aDroitsComplets, peutToutVoir, entreprises, commerciaux, dossiersTous, chargesFixes, refacturationHisto, avis, onVoirDossiers }) {
   const maintenant = new Date();
   const moisActuelReel = `${maintenant.getFullYear()}-${String(maintenant.getMonth() + 1).padStart(2, "0")}`;
   const [mois, setMois] = useState(moisActuelReel);
@@ -3327,7 +3330,7 @@ function TableauDeBord({ utilisateur, estAdmin, estAdminPrincipal, peutToutVoir,
     { cle: "caTtc", label: "CA TTC", format: fmtEUR },
     { cle: "caHtBrut", label: "CA HT brut", format: fmtEUR },
     { cle: "commissions", label: estCommercial ? "Mes commissions" : "Commissions dues", format: fmtEUR },
-    estAdminPrincipal
+    aDroitsComplets
       ? { cle: "benefice", label: "Bénéfice", format: fmtEUR, vert: true }
       : { cle: "ventes", label: "Voitures vendues", format: (v) => String(v) },
   ];
@@ -3443,14 +3446,14 @@ function TableauDeBord({ utilisateur, estAdmin, estAdminPrincipal, peutToutVoir,
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 10 }}>
             <div>
               <div style={titre}>Évolution sur 6 mois</div>
-              <div style={sous}>{estAdminPrincipal ? "CA HT net et bénéfice" : "CA HT net"}, en milliers d'euros</div>
+              <div style={sous}>{aDroitsComplets ? "CA HT net et bénéfice" : "CA HT net"}, en milliers d'euros</div>
             </div>
             <div style={{ display: "flex", gap: 16, fontSize: 12.5, color: "var(--text-muted)" }}>
               <span style={{ display: "flex", alignItems: "center", gap: 7 }}><span style={{ width: 10, height: 10, borderRadius: 3, background: "var(--accent)" }} />CA HT net</span>
-              {estAdminPrincipal && <span style={{ display: "flex", alignItems: "center", gap: 7 }}><span style={{ width: 14, height: 3, borderRadius: 2, background: "var(--positive)" }} />Bénéfice</span>}
+              {aDroitsComplets && <span style={{ display: "flex", alignItems: "center", gap: 7 }}><span style={{ width: 14, height: 3, borderRadius: 2, background: "var(--positive)" }} />Bénéfice</span>}
             </div>
           </div>
-          <GraphiqueEvolution serie={serie} moisListe={moisListe} avecBenefice={estAdminPrincipal} />
+          <GraphiqueEvolution serie={serie} moisListe={moisListe} avecBenefice={aDroitsComplets} />
         </div>
 
         {peutToutVoir && entrepriseId === "toutes" && (
@@ -3847,6 +3850,146 @@ function ConnexionsGoogle() {
             )}
           </div>
         ))}
+      </div>
+    </div>
+  );
+}
+
+function ComptesAdminSecondaire() {
+  const [comptes, setComptes] = useState([]);
+  const [modalOuverte, setModalOuverte] = useState(false);
+  const [erreur, setErreur] = useState("");
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    api("/api/admins-secondaires").then(setComptes).catch((e) => setErreur(e.message));
+  }, []);
+
+  const supprimer = async (c) => {
+    if (!confirm(`Retirer l'accès de « ${c.nom} » (${c.identifiant}) ? Elle sera déconnectée aussitôt et ne pourra plus se reconnecter.`)) return;
+    setErreur("");
+    setMessage("");
+    try {
+      await api(`/api/admins-secondaires/${c.id}`, { method: "DELETE" });
+      setComptes((prec) => prec.filter((x) => x.id !== c.id));
+    } catch (e) {
+      setErreur(e.message);
+    }
+  };
+
+  return (
+    <div data-section="admins-secondaires">
+      <div style={{ ...styles.sectionHeader, marginTop: 32 }}>
+        <h2 style={styles.sectionTitre}>Comptes admin secondaire</h2>
+        <button style={styles.boutonAjout} data-action="nouveau-admin-secondaire" onClick={() => { setMessage(""); setModalOuverte(true); }}>
+          <Plus size={16} strokeWidth={2.5} /> Nouveau compte
+        </button>
+      </div>
+      <div style={{ ...styles.tauxAutoAide, marginTop: 0 }}>
+        Un admin secondaire a exactement les mêmes accès que vous (dossiers, mandats, équipe, entreprises, états des lieux, refacturation,
+        charges fixes, Google, bénéfice…), sauf un seul : créer ou retirer des comptes admin secondaire, que vous seul pouvez faire.
+      </div>
+
+      {erreur && <div style={styles.bandeauErreur}>{erreur}</div>}
+      {message && <div style={styles.messageConnexion}>{message}</div>}
+
+      {comptes.length === 0 ? (
+        <div style={styles.videEtat}>Aucun compte admin secondaire pour l'instant.</div>
+      ) : (
+        <div style={styles.tableauConteneur}>
+          <table style={styles.tableau}>
+            <thead>
+              <tr>
+                <th style={styles.th}>Nom</th>
+                <th style={styles.th}>Identifiant</th>
+                <th style={styles.th}></th>
+              </tr>
+            </thead>
+            <tbody>
+              {comptes.map((c) => (
+                <tr key={c.id} data-compte-id={c.id} style={styles.tr}>
+                  <td style={styles.td}>{c.nom}</td>
+                  <td style={styles.td}>{c.identifiant}</td>
+                  <td style={{ ...styles.td, whiteSpace: "nowrap" }}>
+                    <button style={styles.boutonIcone} onClick={() => supprimer(c)} title="Retirer l'accès"><Trash2 size={14} /></button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {modalOuverte && (
+        <ModalAdminSecondaire
+          onFermer={() => setModalOuverte(false)}
+          onValider={async (payload) => {
+            setErreur("");
+            try {
+              const nouveau = await api("/api/admins-secondaires", { method: "POST", body: payload });
+              setComptes((prec) => [...prec, nouveau]);
+              setModalOuverte(false);
+              setMessage(`Compte « ${nouveau.identifiant} » créé. Communiquez-lui son identifiant et le mot de passe que vous avez choisi.`);
+            } catch (e) {
+              setErreur(e.message);
+            }
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function ModalAdminSecondaire({ onFermer, onValider }) {
+  const [nom, setNom] = useState("");
+  const [identifiant, setIdentifiant] = useState("");
+  const [motDePasse, setMotDePasse] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [enCours, setEnCours] = useState(false);
+
+  const longueurOk = motDePasse.length >= 8;
+  const identiques = motDePasse === confirmation;
+  const valide = nom.trim() !== "" && identifiant.trim() !== "" && longueurOk && identiques && !enCours;
+
+  return (
+    <div className="modale-ouverte" style={styles.modalFond} onClick={onFermer}>
+      <div style={styles.modalCarte} onClick={(e) => e.stopPropagation()}>
+        <div style={styles.modalEnTete}>
+          <h3 style={styles.modalTitre}>Nouveau compte admin secondaire</h3>
+          <button style={styles.modalFermer} onClick={onFermer}><X size={18} /></button>
+        </div>
+
+        <label style={styles.champLabel}>
+          Nom
+          <input style={styles.input} value={nom} onChange={(e) => setNom(e.target.value)} placeholder="Gestion" autoComplete="off" />
+        </label>
+        <label style={styles.champLabel}>
+          Identifiant de connexion
+          <input style={styles.input} value={identifiant} onChange={(e) => setIdentifiant(e.target.value)} placeholder="gestion" autoComplete="off" autoCapitalize="none" />
+        </label>
+        <label style={styles.champLabel}>
+          Mot de passe (8 caractères minimum)
+          <input style={styles.input} type="password" value={motDePasse} onChange={(e) => setMotDePasse(e.target.value)} autoComplete="new-password" />
+        </label>
+        <label style={styles.champLabel}>
+          Confirmer le mot de passe
+          <input style={styles.input} type="password" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} autoComplete="new-password" />
+        </label>
+        {motDePasse !== "" && !longueurOk && <div style={{ ...styles.tauxAutoAide, color: "var(--negative)", marginTop: -8 }}>Au moins 8 caractères.</div>}
+        {confirmation !== "" && !identiques && <div style={{ ...styles.tauxAutoAide, color: "var(--negative)", marginTop: -8 }}>Les deux mots de passe ne sont pas identiques.</div>}
+
+        <button
+          style={{ ...styles.boutonConnexion, opacity: valide ? 1 : 0.5, cursor: valide ? "pointer" : "not-allowed" }}
+          disabled={!valide}
+          data-action="creer-admin-secondaire"
+          onClick={async () => {
+            setEnCours(true);
+            await onValider({ nom: nom.trim(), identifiant: identifiant.trim(), mot_de_passe: motDePasse });
+            setEnCours(false);
+          }}
+        >
+          Créer le compte
+        </button>
       </div>
     </div>
   );

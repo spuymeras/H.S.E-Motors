@@ -634,9 +634,9 @@ def login_required(fn):
 
 
 def est_type_admin(user):
-    """Admin principal ou admin secondaire : les deux gèrent dossiers, équipe et
-    entreprises à l'identique. Seuls les tarifs de refacturation et les charges
-    fixes restent réservés à l'admin principal (voir admin_complet_requis)."""
+    """Admin principal ou admin secondaire : les deux ont les mêmes droits (dossiers, équipe,
+    entreprises, tarifs de refacturation, charges fixes, Google, bénéfice…). Seule la gestion des
+    comptes admin secondaire reste réservée à l'admin principal (voir admin_complet_requis)."""
     return user["role"] in ("admin", "admin_secondaire")
 
 
@@ -654,8 +654,9 @@ def admin_required(fn):
 
 
 def admin_complet_requis(fn):
-    """Comme admin_required, mais exclut l'admin secondaire : réservé aux actions
-    qui lui sont explicitement interdites (tarifs de refacturation, charges fixes)."""
+    """Comme admin_required, mais exclut l'admin secondaire : réservé à la gestion des comptes
+    admin secondaire (créer, lister, retirer), pour qu'un de ces comptes ne puisse jamais en créer
+    d'autres ni retirer l'accès de l'admin principal."""
     @wraps(fn)
     def wrapper(*args, **kwargs):
         user = current_user()
@@ -984,7 +985,7 @@ def entreprise_dict(row, db):
 
 
 @app.put("/api/entreprises/<int:entreprise_id>/note-google")
-@admin_complet_requis
+@admin_required
 def modifier_note_google(entreprise_id):
     """Note moyenne (0 à 5) et nombre total d'avis Google saisis à la main.
     Une valeur vide efface la saisie."""
@@ -1418,6 +1419,67 @@ def create_animateur():
     db.commit()
     row = db.execute("SELECT * FROM utilisateurs WHERE id = ?", (cur.lastrowid,)).fetchone()
     return jsonify(animateur_dict(row)), 201
+
+
+# ---------- Routes: comptes admin secondaire (réservé à l'admin principal) ----------
+#
+# Un admin secondaire a les mêmes droits que l'admin principal, sauf celui de créer ou supprimer ces
+# comptes (voir admin_complet_requis). Seul l'admin principal peut le faire, et c'est lui qui
+# saisit le mot de passe : il n'est jamais généré ni affiché ailleurs.
+
+IDENTIFIANT_COMPTE_VALIDE = re.compile(r"^[A-Za-z0-9._@-]{3,40}$")
+MOT_DE_PASSE_COMPTE_MIN = 8
+
+
+def admin_secondaire_dict(row):
+    return {"id": row["id"], "identifiant": row["identifiant"], "nom": row["nom"]}
+
+
+@app.get("/api/admins-secondaires")
+@admin_complet_requis
+def list_admins_secondaires():
+    rows = get_db().execute("SELECT * FROM utilisateurs WHERE role = 'admin_secondaire' ORDER BY nom, identifiant").fetchall()
+    return jsonify([admin_secondaire_dict(r) for r in rows])
+
+
+@app.post("/api/admins-secondaires")
+@admin_complet_requis
+def create_admin_secondaire():
+    data = request.get_json(silent=True) or {}
+    nom = " ".join(str(data.get("nom") or "").split())[:60]
+    identifiant = str(data.get("identifiant") or "").strip()
+    mot_de_passe = data.get("mot_de_passe") or ""
+    if not nom or not identifiant or not mot_de_passe:
+        return jsonify(error="Nom, identifiant et mot de passe sont requis"), 400
+    if not IDENTIFIANT_COMPTE_VALIDE.match(identifiant):
+        return jsonify(error="L'identifiant doit faire 3 à 40 caractères (lettres, chiffres, . _ - @), sans espace"), 400
+    if not isinstance(mot_de_passe, str) or not MOT_DE_PASSE_COMPTE_MIN <= len(mot_de_passe) <= 200:
+        return jsonify(error=f"Le mot de passe doit faire au moins {MOT_DE_PASSE_COMPTE_MIN} caractères"), 400
+    db = get_db()
+    # Insensible à la casse : « Gestion » et « gestion » seraient confondus à la saisie.
+    if db.execute("SELECT 1 FROM utilisateurs WHERE lower(identifiant) = lower(?)", (identifiant,)).fetchone():
+        return jsonify(error="Cet identifiant existe déjà"), 400
+    cur = db.execute(
+        "INSERT INTO utilisateurs (identifiant, password_hash, role, nom) VALUES (?, ?, 'admin_secondaire', ?)",
+        (identifiant, generate_password_hash(mot_de_passe, method="pbkdf2:sha256"), nom),
+    )
+    db.commit()
+    return jsonify(admin_secondaire_dict(db.execute("SELECT * FROM utilisateurs WHERE id = ?", (cur.lastrowid,)).fetchone())), 201
+
+
+@app.delete("/api/admins-secondaires/<int:utilisateur_id>")
+@admin_complet_requis
+def delete_admin_secondaire(utilisateur_id):
+    """Retire l'accès : le compte est supprimé et ses sessions ouvertes cessent aussitôt de fonctionner."""
+    db = get_db()
+    row = db.execute("SELECT * FROM utilisateurs WHERE id = ? AND role = 'admin_secondaire'", (utilisateur_id,)).fetchone()
+    if row is None:
+        return jsonify(error="Compte introuvable"), 404
+    db.execute("DELETE FROM reinitialisations_mdp WHERE utilisateur_id = ?", (utilisateur_id,))
+    db.execute("DELETE FROM push_abonnements WHERE utilisateur_id = ?", (utilisateur_id,))
+    db.execute("DELETE FROM utilisateurs WHERE id = ?", (utilisateur_id,))
+    db.commit()
+    return jsonify(ok=True)
 
 
 # ---------- Routes: dossiers ----------
@@ -1977,7 +2039,7 @@ def connexion_google_dict(entreprise, ligne, nb_avis):
 
 
 @app.get("/api/google/connexions")
-@admin_complet_requis
+@admin_required
 def list_connexions_google():
     db = get_db()
     resultat = []
@@ -1989,7 +2051,7 @@ def list_connexions_google():
 
 
 @app.get("/api/google/connecter")
-@admin_complet_requis
+@admin_required
 def connecter_google():
     if not google_avis.est_configure():
         return jsonify(error="GOOGLE_CLIENT_ID et GOOGLE_CLIENT_SECRET ne sont pas définis sur le serveur"), 400
@@ -2003,7 +2065,7 @@ def connecter_google():
 
 
 @app.get("/api/google/callback")
-@admin_complet_requis
+@admin_required
 def retour_google():
     attendu = session.pop("google_oauth", None)
     etat = request.args.get("state", "")
@@ -2040,7 +2102,7 @@ def ligne_connexion_ou_404(db, entreprise_id):
 
 
 @app.post("/api/google/connexions/<int:entreprise_id>/lieux")
-@admin_complet_requis
+@admin_required
 def recharger_lieux_google(entreprise_id):
     db = get_db()
     if ligne_connexion_ou_404(db, entreprise_id) is None:
@@ -2053,7 +2115,7 @@ def recharger_lieux_google(entreprise_id):
 
 
 @app.put("/api/google/connexions/<int:entreprise_id>/lieu")
-@admin_complet_requis
+@admin_required
 def choisir_lieu_google(entreprise_id):
     db = get_db()
     ligne = ligne_connexion_ou_404(db, entreprise_id)
@@ -2073,7 +2135,7 @@ def choisir_lieu_google(entreprise_id):
 
 
 @app.post("/api/google/connexions/<int:entreprise_id>/synchroniser")
-@admin_complet_requis
+@admin_required
 def synchroniser_google(entreprise_id):
     db = get_db()
     try:
@@ -2084,7 +2146,7 @@ def synchroniser_google(entreprise_id):
 
 
 @app.delete("/api/google/connexions/<int:entreprise_id>")
-@admin_complet_requis
+@admin_required
 def deconnecter_google(entreprise_id):
     google_avis.deconnecter(get_db(), app.secret_key, entreprise_id)
     return jsonify(ok=True)
@@ -2251,7 +2313,7 @@ def update_refacturation_leboncoin():
 
 
 @app.put("/api/refacturation/tarifs")
-@admin_complet_requis
+@admin_required
 def update_refacturation_tarif():
     data = request.get_json(silent=True) or {}
     categorie = data.get("categorie")
@@ -2600,7 +2662,7 @@ def list_charges_fixes():
 
 
 @app.post("/api/charges-fixes")
-@admin_complet_requis
+@admin_required
 def create_charge_fixe():
     data = request.get_json(silent=True) or {}
     nom = (data.get("nom") or "").strip()
@@ -2628,7 +2690,7 @@ def create_charge_fixe():
 
 
 @app.put("/api/charges-fixes/<int:charge_id>")
-@admin_complet_requis
+@admin_required
 def update_charge_fixe(charge_id):
     db = get_db()
     row = db.execute("SELECT * FROM charges_fixes WHERE id = ?", (charge_id,)).fetchone()
@@ -2653,7 +2715,7 @@ def update_charge_fixe(charge_id):
 
 
 @app.delete("/api/charges-fixes/<int:charge_id>")
-@admin_complet_requis
+@admin_required
 def delete_charge_fixe(charge_id):
     db = get_db()
     row = db.execute("SELECT * FROM charges_fixes WHERE id = ?", (charge_id,)).fetchone()

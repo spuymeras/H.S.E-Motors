@@ -5121,7 +5121,15 @@ function CelluleFait({ valeur, onValider, titre }) {
   );
 }
 
+const NOMS_MOIS = ["Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre"];
+
 function SuiviVentes({ entreprises, onErreur }) {
+  const aujourdhui = new Date();
+  const anneeCourante = aujourdhui.getFullYear();
+  const moisCourantNum = aujourdhui.getMonth() + 1;
+  // Ouverture automatique sur le mois en cours. mois = 0 : toute l'année ; annee = 0 : toutes les années.
+  const [annee, setAnnee] = useState(anneeCourante);
+  const [mois, setMois] = useState(moisCourantNum);
   const [donnees, setDonnees] = useState(null);
   const [entrepriseFiltre, setEntrepriseFiltre] = useState("toutes");
   const [recherche, setRecherche] = useState("");
@@ -5160,7 +5168,23 @@ function SuiviVentes({ entreprises, onErreur }) {
   if (donnees === null) return <div style={styles.videEtat}>Chargement…</div>;
 
   const texte = recherche.trim().toLowerCase();
-  const correspond = (l) => !texte || [l.voiture, l.plaque, l.client].some((v) => (v || "").toLowerCase().includes(texte));
+  // Le mois et l'année se basent sur la date du dossier (date de la vente).
+  const dansPeriode = (l) => {
+    if (annee === 0) return true;
+    if (Number(l.date_dossier.slice(0, 4)) !== annee) return false;
+    return mois === 0 || Number(l.date_dossier.slice(5, 7)) === mois;
+  };
+  const correspond = (l) => dansPeriode(l) && (!texte || [l.voiture, l.plaque, l.client].some((v) => (v || "").toLowerCase().includes(texte)));
+  const anneeMin = donnees.reduce((m, e) => e.commerciaux.reduce((m2, c) => c.lignes.reduce((m3, l) => Math.min(m3, Number(l.date_dossier.slice(0, 4))), m2), m), anneeCourante);
+  const anneesProposees = Array.from({ length: anneeCourante - anneeMin + 1 }, (_, i) => anneeCourante - i);
+  const libellePeriode = annee === 0 ? "toutes les années" : mois === 0 ? `l'année ${annee}` : `${NOMS_MOIS[mois - 1].toLowerCase()} ${annee}`;
+  const periodeCourante = annee === anneeCourante && mois === moisCourantNum;
+  const decaler = (delta) => {
+    const d = new Date(annee, mois - 1 + delta, 1);
+    setAnnee(d.getFullYear());
+    setMois(d.getMonth() + 1);
+  };
+  const apresMoisCourant = annee > anneeCourante || (annee === anneeCourante && mois >= moisCourantNum);
   const entreprisesAffichees = donnees.filter((e) => entrepriseFiltre === "toutes" || String(e.id) === String(entrepriseFiltre));
   const nbDossiers = entreprisesAffichees.reduce((n, e) => n + e.commerciaux.reduce((m, c) => m + c.lignes.filter(correspond).length, 0), 0);
 
@@ -5171,29 +5195,53 @@ function SuiviVentes({ entreprises, onErreur }) {
         entrepriseFiltre={entrepriseFiltre}
         setEntrepriseFiltre={(v) => setEntrepriseFiltre(v === "toutes" ? "toutes" : String(v))}
       />
+      <div style={{ ...styles.filtreRangee, alignItems: "center", marginBottom: 14 }} data-filtre="periode">
+        {annee !== 0 && mois !== 0 && (
+          <button style={{ ...styles.boutonDeconnexion, padding: "6px 13px", fontSize: 18, lineHeight: 1 }} onClick={() => decaler(-1)} title="Mois précédent" aria-label="Mois précédent">‹</button>
+        )}
+        <select style={styles.selectFiltre} value={annee === 0 ? 0 : mois} disabled={annee === 0} onChange={(e) => setMois(Number(e.target.value))} aria-label="Mois">
+          <option value={0}>Tous les mois</option>
+          {NOMS_MOIS.map((n, i) => <option key={n} value={i + 1}>{n}</option>)}
+        </select>
+        <select style={styles.selectFiltre} value={annee} onChange={(e) => setAnnee(Number(e.target.value))} aria-label="Année">
+          <option value={0}>Toutes les années</option>
+          {anneesProposees.map((a) => <option key={a} value={a}>{a}</option>)}
+        </select>
+        {annee !== 0 && mois !== 0 && (
+          <button
+            style={{ ...styles.boutonDeconnexion, padding: "6px 13px", fontSize: 18, lineHeight: 1, opacity: apresMoisCourant ? 0.4 : 1 }}
+            disabled={apresMoisCourant} onClick={() => decaler(1)} title="Mois suivant" aria-label="Mois suivant"
+          >›</button>
+        )}
+        {!periodeCourante && (
+          <button style={styles.puceFiltre} onClick={() => { setAnnee(anneeCourante); setMois(moisCourantNum); }}>Revenir au mois en cours</button>
+        )}
+      </div>
       <div style={styles.rechercheConteneur}>
         <Search size={15} color="var(--text-muted)" />
         <input style={styles.rechercheInput} placeholder="Rechercher une voiture, une plaque ou un client" value={recherche} onChange={(e) => setRecherche(e.target.value)} />
       </div>
       <div style={{ ...styles.tauxAutoAide, marginTop: 0 }}>
         Chaque dossier saisi par un commercial apparaît ici tout seul. Les colonnes grisées sont automatiques ; les autres se remplissent
-        directement dans le tableau et s'enregistrent d'elles-mêmes. {nbDossiers} dossier{nbDossiers > 1 ? "s" : ""}.
+        directement dans le tableau et s'enregistrent d'elles-mêmes. {nbDossiers} dossier{nbDossiers > 1 ? "s" : ""} sur {libellePeriode}.
       </div>
 
-      {texte && nbDossiers === 0 && <div style={styles.videEtat}>Aucun dossier ne correspond à « {recherche.trim()} ».</div>}
+      {nbDossiers === 0 && (
+        <div style={styles.videEtat}>
+          {texte ? <>Aucun dossier ne correspond à « {recherche.trim()} » sur {libellePeriode}.</> : <>Aucun dossier sur {libellePeriode}.</>}
+        </div>
+      )}
 
-      {entreprisesAffichees.map((ent) => (
+      {entreprisesAffichees.filter((ent) => ent.commerciaux.some((c) => c.lignes.some(correspond))).map((ent) => (
         <div key={ent.id} style={{ marginBottom: 34 }} data-entreprise-id={ent.id}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
             <span style={{ ...styles.puceCouleur, width: 10, height: 10, background: ent.couleur }} />
             <h2 style={{ ...styles.sectionTitre, margin: 0 }}>{ent.nom}</h2>
           </div>
 
-          {ent.commerciaux.length === 0 && <div style={styles.videEtat}>Aucun commercial dans cette entreprise.</div>}
-
           {ent.commerciaux.map((com) => {
             const lignes = com.lignes.filter(correspond);
-            if (texte && lignes.length === 0) return null;
+            if (lignes.length === 0) return null;  // seuls les commerciaux ayant des dossiers sur la période s'affichent
             const replie = !!replies[com.id];
             const total = lignes.reduce((s, l) => s + totalTtcLigne(l), 0);
             return (
@@ -5217,51 +5265,47 @@ function SuiviVentes({ entreprises, onErreur }) {
 
                 {!replie && (
                   <div style={{ ...styles.tableauConteneur, borderRadius: "0 0 10px 10px", borderTop: "none" }}>
-                    {lignes.length === 0 ? (
-                      <div style={{ ...styles.videEtat, padding: "22px 0" }}>Aucun dossier pour l'instant : il apparaîtra ici dès que {com.nom} en saisira un.</div>
-                    ) : (
-                      <table style={{ ...styles.tableau, minWidth: 1382, tableLayout: "fixed" }}>
-                        <colgroup>{SUIVI_COLONNES.map((c, i) => <col key={i} style={{ width: c.largeur }} />)}</colgroup>
-                        <thead>
-                          <tr>
-                            {SUIVI_COLONNES.map((c, i) => (
-                              <th key={i} style={{ ...styles.th, padding: "10px 4px", fontSize: 9.5, letterSpacing: 0.2, whiteSpace: "normal", lineHeight: 1.25, textAlign: c.droite ? "right" : "left", verticalAlign: "bottom" }}>
-                                {c.titre}
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {lignes.map((l) => (
-                            <tr key={l.dossier_id} style={styles.tr} data-dossier-id={l.dossier_id}>
-                              {SUIVI_COLONNES.map((c, i) =>
-                                c.auto ? (
-                                  <td
-                                    key={i}
-                                    style={{
-                                      ...styles.td, padding: "7px", fontSize: 12.5, background: "var(--bg)", whiteSpace: "normal", overflowWrap: "anywhere",
-                                      textAlign: c.droite ? "right" : "left", fontWeight: c.gras ? 600 : 400, ...(c.mono ? styles.mono : {}),
-                                    }}
-                                  >
-                                    {c.auto(l)}
-                                  </td>
-                                ) : (
-                                  <td key={i} style={{ ...styles.td, padding: "5px 5px" }}>
-                                    {c.type === "statut" ? (
-                                      <CelluleStatut valeur={l[c.champ]} onValider={(v) => modifier(l, c.champ, v)} />
-                                    ) : c.type === "fait" ? (
-                                      <CelluleFait valeur={l[c.champ]} titre={`${c.titre} fait`} onValider={(v) => modifier(l, c.champ, v)} />
-                                    ) : (
-                                      <CelluleSaisie valeur={l[c.champ]} type={c.type} onValider={(v) => modifier(l, c.champ, v)} />
-                                    )}
-                                  </td>
-                                )
-                              )}
-                            </tr>
+                    <table style={{ ...styles.tableau, minWidth: 1382, tableLayout: "fixed" }}>
+                      <colgroup>{SUIVI_COLONNES.map((c, i) => <col key={i} style={{ width: c.largeur }} />)}</colgroup>
+                      <thead>
+                        <tr>
+                          {SUIVI_COLONNES.map((c, i) => (
+                            <th key={i} style={{ ...styles.th, padding: "10px 4px", fontSize: 9.5, letterSpacing: 0.2, whiteSpace: "normal", lineHeight: 1.25, textAlign: c.droite ? "right" : "left", verticalAlign: "bottom" }}>
+                              {c.titre}
+                            </th>
                           ))}
-                        </tbody>
-                      </table>
-                    )}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {lignes.map((l) => (
+                          <tr key={l.dossier_id} style={styles.tr} data-dossier-id={l.dossier_id}>
+                            {SUIVI_COLONNES.map((c, i) =>
+                              c.auto ? (
+                                <td
+                                  key={i}
+                                  style={{
+                                    ...styles.td, padding: "7px", fontSize: 12.5, background: "var(--bg)", whiteSpace: "normal", overflowWrap: "anywhere",
+                                    textAlign: c.droite ? "right" : "left", fontWeight: c.gras ? 600 : 400, ...(c.mono ? styles.mono : {}),
+                                  }}
+                                >
+                                  {c.auto(l)}
+                                </td>
+                              ) : (
+                                <td key={i} style={{ ...styles.td, padding: "5px 5px" }}>
+                                  {c.type === "statut" ? (
+                                    <CelluleStatut valeur={l[c.champ]} onValider={(v) => modifier(l, c.champ, v)} />
+                                  ) : c.type === "fait" ? (
+                                    <CelluleFait valeur={l[c.champ]} titre={`${c.titre} fait`} onValider={(v) => modifier(l, c.champ, v)} />
+                                  ) : (
+                                    <CelluleSaisie valeur={l[c.champ]} type={c.type} onValider={(v) => modifier(l, c.champ, v)} />
+                                  )}
+                                </td>
+                              )
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
               </div>

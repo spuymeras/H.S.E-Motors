@@ -787,6 +787,7 @@ export default function App() {
     { id: "tableau", libelle: "Tableau de bord", icone: LayoutDashboard },
     { id: "notifications", libelle: "Notifications", icone: Bell, badge: nbNotifications },
     { id: "dossiers", libelle: "Dossiers", icone: FolderOpen },
+    estAdmin && { id: "suivi", libelle: "Suivi ventes", icone: FileSpreadsheet },
     { id: "refacturation", libelle: "Refacturation", icone: Receipt },
     { id: "avis", libelle: "Avis Google", icone: Star },
     { id: "edl", libelle: "États des lieux", icone: ClipboardCheck },
@@ -803,7 +804,7 @@ export default function App() {
   };
 
   return (
-    <div style={styles.page} className={`coque${vue === "mandats" || vue === "recherches" ? " coque-large" : ""}`}>
+    <div style={styles.page} className={`coque${vue === "mandats" || vue === "recherches" || vue === "suivi" ? " coque-large" : ""}`}>
       <MenuLateral
         entrees={entreesMenu}
         vue={vue}
@@ -834,7 +835,7 @@ export default function App() {
         nbNotifications={nbNotifications}
       />
 
-      <div style={vue === "mandats" || vue === "recherches" ? { ...styles.corps, maxWidth: 1760 } : styles.corps} className="corps-page">
+      <div style={vue === "mandats" || vue === "recherches" || vue === "suivi" ? { ...styles.corps, maxWidth: 1760 } : styles.corps} className="corps-page">
         {erreur && (
           <div style={styles.bandeauErreur}>
             {erreur}
@@ -1105,6 +1106,8 @@ export default function App() {
             }}
           />
         )}
+
+        {vue === "suivi" && estAdmin && <SuiviVentes entreprises={entreprises} onErreur={setErreur} />}
 
         {vue === "recherches" && (
           <RechercheClient
@@ -5008,6 +5011,264 @@ function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutMo
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+// ---------- Suivi ventes (admins) ----------
+//
+// Une table par commercial, groupée par entreprise, comme l'ancien fichier Excel. Les colonnes grisées
+// viennent du dossier saisi par le commercial (automatique) ; les autres se remplissent ici, case par case.
+
+const SUIVI_STATUTS_OPTIONS = ["", "Oui", "Non"];
+
+// Montant total TTC = frais inter + montant CashSentinel (calculé ici pour suivre la saisie en direct ;
+// le serveur applique la même règle).
+const totalTtcLigne = (l) => Math.round(((l.frais_inter || 0) + (l.montant_cashsentinel || 0)) * 100) / 100;
+
+// Colonnes dans l'ordre de l'ancien tableau. auto = vient du dossier ; sinon champ saisi par l'admin.
+const SUIVI_COLONNES = [
+  { titre: "Voiture", auto: (l) => l.voiture, largeur: 100 },
+  { titre: "Plaque", auto: (l) => l.plaque || "—", largeur: 72, mono: true },
+  { titre: "Nom", auto: (l) => l.client, largeur: 80 },
+  { titre: "Frais inter", auto: (l) => fmtEUR(l.frais_inter), largeur: 64, droite: true },
+  { titre: "Moyen de paiement", auto: (l) => l.moyen_paiement || "—", largeur: 78 },
+  { titre: "Date", champ: "date_encaissement", type: "date", largeur: 112 },
+  { titre: "Montant CashSentinel", champ: "montant_cashsentinel", type: "nombre", largeur: 80 },
+  { titre: "Frais CashSentinel", champ: "frais_cashsentinel", type: "nombre", largeur: 80 },
+  { titre: "Date CashSentinel", champ: "date_cashsentinel", type: "date", largeur: 112 },
+  { titre: "Drive acheteur", champ: "drive_acheteur", type: "statut", largeur: 66 },
+  { titre: "Manquant", champ: "manquant_acheteur", type: "texte", largeur: 80 },
+  { titre: "Drive vendeur", champ: "drive_vendeur", type: "statut", largeur: 66 },
+  { titre: "Manquant", champ: "manquant_vendeur", type: "texte", largeur: 80 },
+  { titre: "Facture inter", champ: "facture_inter", type: "fait", largeur: 56 },
+  { titre: "Facture presta", champ: "facture_presta", type: "fait", largeur: 56 },
+  { titre: "Facture com", champ: "facture_com", type: "fait", largeur: 56 },
+  { titre: "CashSentinel", champ: "cashsentinel", type: "statut", largeur: 66 },
+  { titre: "Montant total TTC", auto: (l) => fmtEUR(totalTtcLigne(l)), largeur: 78, droite: true, gras: true },
+];
+
+const styleCelluleSaisie = {
+  width: "100%", boxSizing: "border-box", padding: "6px 5px", background: "var(--bg)", border: "1px solid var(--border)",
+  borderRadius: 6, color: "var(--text)", fontSize: 12, fontFamily: "'Inter', sans-serif",
+};
+
+function CelluleSaisie({ valeur, type, onValider }) {
+  const [brouillon, setBrouillon] = useState(valeur ?? "");
+  const [enSaisie, setEnSaisie] = useState(false);
+  useEffect(() => {
+    if (!enSaisie) setBrouillon(valeur ?? "");
+  }, [valeur, enSaisie]);
+
+  const valider = () => {
+    setEnSaisie(false);
+    const propre = typeof brouillon === "string" ? brouillon.trim() : brouillon;
+    if (String(propre) === String(valeur ?? "")) return;
+    if (type === "nombre") onValider(propre === "" ? null : Number(propre));
+    else onValider(propre);
+  };
+
+  return (
+    <input
+      style={{ ...styleCelluleSaisie, textAlign: type === "nombre" ? "right" : "left" }}
+      type={type === "nombre" ? "number" : type === "date" ? "date" : "text"}
+      step={type === "nombre" ? "0.01" : undefined}
+      min={type === "nombre" ? "0" : undefined}
+      maxLength={type === "texte" ? 200 : undefined}
+      value={brouillon}
+      onFocus={() => setEnSaisie(true)}
+      onChange={(e) => setBrouillon(e.target.value)}
+      onBlur={valider}
+      onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+    />
+  );
+}
+
+function CelluleStatut({ valeur, onValider }) {
+  const couleur = valeur === "Oui" ? "var(--positive)" : valeur === "Non" ? "var(--negative)" : "var(--text-muted)";
+  return (
+    <select
+      style={{ ...styleCelluleSaisie, color: couleur, fontWeight: valeur ? 600 : 400, borderColor: valeur ? couleur : "var(--border)", cursor: "pointer" }}
+      value={valeur || ""}
+      onChange={(e) => onValider(e.target.value)}
+    >
+      {SUIVI_STATUTS_OPTIONS.map((o) => <option key={o} value={o}>{o || "—"}</option>)}
+    </select>
+  );
+}
+
+// Case à cocher « fait » (factures) : un clic coche, un second clic décoche.
+function CelluleFait({ valeur, onValider, titre }) {
+  const fait = valeur === "Oui";
+  return (
+    <div style={{ display: "flex", justifyContent: "center" }}>
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={fait}
+        aria-label={titre}
+        title={fait ? "Fait — cliquer pour décocher" : "À faire — cliquer pour cocher"}
+        onClick={() => onValider(fait ? "" : "Oui")}
+        style={{
+          width: 28, height: 28, borderRadius: 7, cursor: "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center", padding: 0,
+          border: `1px solid ${fait ? "var(--positive)" : "var(--border)"}`, background: fait ? "var(--positive)" : "var(--bg)",
+          color: fait ? "var(--bg)" : "transparent",
+        }}
+      >
+        <Check size={16} strokeWidth={3} />
+      </button>
+    </div>
+  );
+}
+
+function SuiviVentes({ entreprises, onErreur }) {
+  const [donnees, setDonnees] = useState(null);
+  const [entrepriseFiltre, setEntrepriseFiltre] = useState("toutes");
+  const [recherche, setRecherche] = useState("");
+  const [replies, setReplies] = useState({}); // commerciaux repliés : { id: true }
+
+  const charger = useCallback(async () => {
+    try {
+      setDonnees(await api("/api/suivi-ventes"));
+    } catch (e) {
+      onErreur(e.message);
+    }
+  }, [onErreur]);
+  useEffect(() => { charger(); }, []);
+
+  const fusionner = (prec, dossierId, maj) =>
+    prec.map((ent) => ({
+      ...ent,
+      commerciaux: ent.commerciaux.map((com) => ({
+        ...com,
+        lignes: com.lignes.map((l) => (l.dossier_id === dossierId ? { ...l, ...maj } : l)),
+      })),
+    }));
+
+  // Affichage immédiat, puis enregistrement ; en cas d'échec on recharge l'état réel du serveur.
+  const modifier = async (ligne, champ, valeur) => {
+    setDonnees((prec) => fusionner(prec, ligne.dossier_id, { [champ]: valeur }));
+    try {
+      const maj = await api(`/api/suivi-ventes/${ligne.dossier_id}`, { method: "PUT", body: { [champ]: valeur } });
+      setDonnees((prec) => fusionner(prec, ligne.dossier_id, { [champ]: maj[champ] }));
+    } catch (e) {
+      onErreur(e.message);
+      charger();
+    }
+  };
+
+  if (donnees === null) return <div style={styles.videEtat}>Chargement…</div>;
+
+  const texte = recherche.trim().toLowerCase();
+  const correspond = (l) => !texte || [l.voiture, l.plaque, l.client].some((v) => (v || "").toLowerCase().includes(texte));
+  const entreprisesAffichees = donnees.filter((e) => entrepriseFiltre === "toutes" || String(e.id) === String(entrepriseFiltre));
+  const nbDossiers = entreprisesAffichees.reduce((n, e) => n + e.commerciaux.reduce((m, c) => m + c.lignes.filter(correspond).length, 0), 0);
+
+  return (
+    <div data-section="suivi-ventes">
+      <FiltreEntreprises
+        entreprises={entreprises}
+        entrepriseFiltre={entrepriseFiltre}
+        setEntrepriseFiltre={(v) => setEntrepriseFiltre(v === "toutes" ? "toutes" : String(v))}
+      />
+      <div style={styles.rechercheConteneur}>
+        <Search size={15} color="var(--text-muted)" />
+        <input style={styles.rechercheInput} placeholder="Rechercher une voiture, une plaque ou un client" value={recherche} onChange={(e) => setRecherche(e.target.value)} />
+      </div>
+      <div style={{ ...styles.tauxAutoAide, marginTop: 0 }}>
+        Chaque dossier saisi par un commercial apparaît ici tout seul. Les colonnes grisées sont automatiques ; les autres se remplissent
+        directement dans le tableau et s'enregistrent d'elles-mêmes. {nbDossiers} dossier{nbDossiers > 1 ? "s" : ""}.
+      </div>
+
+      {texte && nbDossiers === 0 && <div style={styles.videEtat}>Aucun dossier ne correspond à « {recherche.trim()} ».</div>}
+
+      {entreprisesAffichees.map((ent) => (
+        <div key={ent.id} style={{ marginBottom: 34 }} data-entreprise-id={ent.id}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
+            <span style={{ ...styles.puceCouleur, width: 10, height: 10, background: ent.couleur }} />
+            <h2 style={{ ...styles.sectionTitre, margin: 0 }}>{ent.nom}</h2>
+          </div>
+
+          {ent.commerciaux.length === 0 && <div style={styles.videEtat}>Aucun commercial dans cette entreprise.</div>}
+
+          {ent.commerciaux.map((com) => {
+            const lignes = com.lignes.filter(correspond);
+            if (texte && lignes.length === 0) return null;
+            const replie = !!replies[com.id];
+            const total = lignes.reduce((s, l) => s + totalTtcLigne(l), 0);
+            return (
+              <div key={com.id} style={{ marginBottom: 18 }} data-commercial-id={com.id}>
+                <button
+                  style={{
+                    display: "flex", alignItems: "center", gap: 10, width: "100%", textAlign: "left", background: "var(--surface)",
+                    border: "1px solid var(--border)", borderRadius: replie ? 10 : "10px 10px 0 0", padding: "10px 14px", cursor: "pointer",
+                    color: "var(--text)", fontFamily: "'Inter', sans-serif", borderLeft: `4px solid ${ent.couleur}`,
+                  }}
+                  onClick={() => setReplies((p) => ({ ...p, [com.id]: !p[com.id] }))}
+                  aria-expanded={!replie}
+                >
+                  <span style={{ fontSize: 12, color: "var(--text-muted)", width: 12 }}>{replie ? "▸" : "▾"}</span>
+                  <strong style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 15, textTransform: "uppercase", letterSpacing: 0.5 }}>{com.nom}</strong>
+                  {!com.actif && <span style={{ fontSize: 11, color: "var(--text-muted)" }}>(inactif)</span>}
+                  <span style={{ marginLeft: "auto", fontSize: 12.5, color: "var(--text-muted)" }}>
+                    {lignes.length} dossier{lignes.length > 1 ? "s" : ""} · {fmtEUR(total)}
+                  </span>
+                </button>
+
+                {!replie && (
+                  <div style={{ ...styles.tableauConteneur, borderRadius: "0 0 10px 10px", borderTop: "none" }}>
+                    {lignes.length === 0 ? (
+                      <div style={{ ...styles.videEtat, padding: "22px 0" }}>Aucun dossier pour l'instant : il apparaîtra ici dès que {com.nom} en saisira un.</div>
+                    ) : (
+                      <table style={{ ...styles.tableau, minWidth: 1382, tableLayout: "fixed" }}>
+                        <colgroup>{SUIVI_COLONNES.map((c, i) => <col key={i} style={{ width: c.largeur }} />)}</colgroup>
+                        <thead>
+                          <tr>
+                            {SUIVI_COLONNES.map((c, i) => (
+                              <th key={i} style={{ ...styles.th, padding: "10px 4px", fontSize: 9.5, letterSpacing: 0.2, whiteSpace: "normal", lineHeight: 1.25, textAlign: c.droite ? "right" : "left", verticalAlign: "bottom" }}>
+                                {c.titre}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {lignes.map((l) => (
+                            <tr key={l.dossier_id} style={styles.tr} data-dossier-id={l.dossier_id}>
+                              {SUIVI_COLONNES.map((c, i) =>
+                                c.auto ? (
+                                  <td
+                                    key={i}
+                                    style={{
+                                      ...styles.td, padding: "7px", fontSize: 12.5, background: "var(--bg)", whiteSpace: "normal", overflowWrap: "anywhere",
+                                      textAlign: c.droite ? "right" : "left", fontWeight: c.gras ? 600 : 400, ...(c.mono ? styles.mono : {}),
+                                    }}
+                                  >
+                                    {c.auto(l)}
+                                  </td>
+                                ) : (
+                                  <td key={i} style={{ ...styles.td, padding: "5px 5px" }}>
+                                    {c.type === "statut" ? (
+                                      <CelluleStatut valeur={l[c.champ]} onValider={(v) => modifier(l, c.champ, v)} />
+                                    ) : c.type === "fait" ? (
+                                      <CelluleFait valeur={l[c.champ]} titre={`${c.titre} fait`} onValider={(v) => modifier(l, c.champ, v)} />
+                                    ) : (
+                                      <CelluleSaisie valeur={l[c.champ]} type={c.type} onValider={(v) => modifier(l, c.champ, v)} />
+                                    )}
+                                  </td>
+                                )
+                              )}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ))}
     </div>
   );
 }

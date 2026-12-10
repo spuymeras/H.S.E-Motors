@@ -136,6 +136,24 @@ CREATE TABLE IF NOT EXISTS dossiers (
     livre INTEGER NOT NULL DEFAULT 0
 );
 
+-- Suivi des ventes (admins) : une ligne de suivi par dossier. Voiture, plaque, client, frais, moyen de
+-- paiement viennent du dossier ; seuls les champs ci-dessous sont saisis à la main par l'admin.
+CREATE TABLE IF NOT EXISTS suivi_ventes (
+    dossier_id INTEGER PRIMARY KEY,
+    date_encaissement TEXT NOT NULL DEFAULT '',
+    montant_cashsentinel REAL,
+    frais_cashsentinel REAL,
+    date_cashsentinel TEXT NOT NULL DEFAULT '',
+    drive_acheteur TEXT NOT NULL DEFAULT '',
+    manquant_acheteur TEXT NOT NULL DEFAULT '',
+    drive_vendeur TEXT NOT NULL DEFAULT '',
+    manquant_vendeur TEXT NOT NULL DEFAULT '',
+    facture_inter TEXT NOT NULL DEFAULT '',
+    facture_presta TEXT NOT NULL DEFAULT '',
+    facture_com TEXT NOT NULL DEFAULT '',
+    cashsentinel TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS retrocommissions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     dossier_id INTEGER NOT NULL UNIQUE REFERENCES dossiers(id),
@@ -1482,6 +1500,122 @@ def delete_admin_secondaire(utilisateur_id):
     return jsonify(ok=True)
 
 
+# ---------- Routes: suivi des ventes (admin et admin secondaire uniquement) ----------
+#
+# Tableau de suivi, entreprise par entreprise puis commercial par commercial : chaque dossier saisi par
+# un commercial y apparaît tout seul (voiture, plaque, client, frais inter, moyen de paiement, total) ;
+# les autres colonnes (encaissement CashSentinel, drive, factures) sont complétées à la main par l'admin.
+
+SUIVI_CHAMPS_STATUT = ("drive_acheteur", "drive_vendeur", "cashsentinel")  # liste Oui / Non
+SUIVI_STATUTS = ("", "Oui", "Non")
+SUIVI_CHAMPS_FAIT = ("facture_inter", "facture_presta", "facture_com")  # simple case « fait » : "Oui" ou vide
+SUIVI_FAIT = ("", "Oui")
+SUIVI_CHAMPS_TEXTE = ("manquant_acheteur", "manquant_vendeur")
+SUIVI_CHAMPS_DATE = ("date_encaissement", "date_cashsentinel")
+SUIVI_CHAMPS_MONTANT = ("montant_cashsentinel", "frais_cashsentinel")
+SUIVI_TEXTE_MAX = 200
+SUIVI_CHAMPS = SUIVI_CHAMPS_DATE + SUIVI_CHAMPS_MONTANT + SUIVI_CHAMPS_TEXTE + SUIVI_CHAMPS_STATUT + SUIVI_CHAMPS_FAIT
+
+
+def ligne_suivi_dict(d, suivi):
+    return {
+        "dossier_id": d["id"],
+        "date_dossier": d["date"],
+        "voiture": d["voiture"],
+        "plaque": d["plaque"] or "",
+        "client": d["client"],
+        "frais_inter": d["frais_intermediation"],
+        "moyen_paiement": d["moyen_paiement"],
+        # Montant total TTC = frais d'intermédiation du dossier + montant CashSentinel saisi (vide = 0).
+        "montant_total_ttc": round(d["frais_intermediation"] + ((suivi["montant_cashsentinel"] or 0) if suivi else 0), 2),
+        **{c: (suivi[c] if suivi else None) for c in SUIVI_CHAMPS_MONTANT},
+        **{c: (suivi[c] if suivi else "") for c in SUIVI_CHAMPS_DATE + SUIVI_CHAMPS_TEXTE + SUIVI_CHAMPS_STATUT + SUIVI_CHAMPS_FAIT},
+    }
+
+
+@app.get("/api/suivi-ventes")
+@admin_required
+def get_suivi_ventes():
+    db = get_db()
+    suivis = {r["dossier_id"]: r for r in db.execute("SELECT * FROM suivi_ventes").fetchall()}
+    dossiers = {}
+    for d in db.execute("SELECT * FROM dossiers ORDER BY date ASC, id ASC").fetchall():
+        dossiers.setdefault(d["commercial_id"], []).append(d)
+    resultat = []
+    for ent in db.execute("SELECT * FROM entreprises ORDER BY id").fetchall():
+        commerciaux = []
+        for com in db.execute("SELECT * FROM commerciaux WHERE entreprise_id = ? ORDER BY nom", (ent["id"],)).fetchall():
+            lignes = dossiers.get(com["id"], [])
+            if not com["actif"] and not lignes:
+                continue  # commercial parti et sans aucun dossier : rien à suivre
+            commerciaux.append({
+                "id": com["id"],
+                "nom": com["nom"],
+                "actif": bool(com["actif"]),
+                "lignes": [ligne_suivi_dict(d, suivis.get(d["id"])) for d in lignes],
+            })
+        resultat.append({"id": ent["id"], "nom": ent["nom"], "couleur": ent["couleur"], "commerciaux": commerciaux})
+    return jsonify(resultat)
+
+
+@app.put("/api/suivi-ventes/<int:dossier_id>")
+@admin_required
+def update_suivi_vente(dossier_id):
+    db = get_db()
+    dossier = db.execute("SELECT * FROM dossiers WHERE id = ?", (dossier_id,)).fetchone()
+    if dossier is None:
+        return jsonify(error="Dossier introuvable"), 404
+    data = request.get_json(silent=True) or {}
+    inconnus = [k for k in data if k not in SUIVI_CHAMPS]
+    if inconnus:
+        return jsonify(error=f"Champ inconnu : {inconnus[0]}"), 400
+
+    valeurs = {}
+    for champ, valeur in data.items():
+        if champ in SUIVI_CHAMPS_STATUT:
+            if valeur not in SUIVI_STATUTS:
+                return jsonify(error="Valeur invalide (Oui, Non ou vide)"), 400
+            valeurs[champ] = valeur
+        elif champ in SUIVI_CHAMPS_FAIT:
+            if valeur not in SUIVI_FAIT:
+                return jsonify(error="Valeur invalide (fait ou vide)"), 400
+            valeurs[champ] = valeur
+        elif champ in SUIVI_CHAMPS_TEXTE:
+            texte = (valeur or "").strip() if isinstance(valeur, str) or valeur is None else None
+            if texte is None or len(texte) > SUIVI_TEXTE_MAX:
+                return jsonify(error=f"Texte trop long ({SUIVI_TEXTE_MAX} caractères maximum)"), 400
+            valeurs[champ] = texte
+        elif champ in SUIVI_CHAMPS_DATE:
+            if valeur in (None, ""):
+                valeurs[champ] = ""
+            else:
+                try:
+                    valeurs[champ] = date.fromisoformat(valeur).isoformat() if isinstance(valeur, str) else None
+                except ValueError:
+                    valeurs[champ] = None
+                if valeurs[champ] is None:
+                    return jsonify(error="Date invalide"), 400
+        elif champ in SUIVI_CHAMPS_MONTANT:
+            if valeur in (None, ""):
+                valeurs[champ] = None
+            else:
+                try:
+                    montant = float(valeur)
+                except (TypeError, ValueError):
+                    return jsonify(error="Montant invalide"), 400
+                if not (0 <= montant < 10_000_000) or montant != montant:
+                    return jsonify(error="Montant invalide"), 400
+                valeurs[champ] = montant
+
+    if valeurs:
+        db.execute("INSERT OR IGNORE INTO suivi_ventes (dossier_id) VALUES (?)", (dossier_id,))
+        colonnes = ", ".join(f"{c} = ?" for c in valeurs)
+        db.execute(f"UPDATE suivi_ventes SET {colonnes} WHERE dossier_id = ?", (*valeurs.values(), dossier_id))
+        db.commit()
+    suivi = db.execute("SELECT * FROM suivi_ventes WHERE dossier_id = ?", (dossier_id,)).fetchone()
+    return jsonify(ligne_suivi_dict(dossier, suivi))
+
+
 # ---------- Routes: dossiers ----------
 
 CASH_SENTINEL = 43.20
@@ -1794,6 +1928,7 @@ def delete_dossier(dossier_id):
         return jsonify(error="Dossier introuvable"), 404
     db.execute("DELETE FROM retrocommissions WHERE dossier_id = ?", (dossier_id,))
     db.execute("DELETE FROM avis_google WHERE dossier_id = ?", (dossier_id,))
+    db.execute("DELETE FROM suivi_ventes WHERE dossier_id = ?", (dossier_id,))
     db.execute("DELETE FROM dossiers WHERE id = ?", (dossier_id,))
     db.commit()
     return jsonify(ok=True)

@@ -848,6 +848,10 @@ export default function App() {
         onFermer={() => setMenuOuvert(false)}
         utilisateur={utilisateur}
         onDeconnexion={handleDeconnexion}
+        onRenommer={async (nom) => {
+          const me = await api("/api/mon-nom", { method: "PUT", body: { nom } });
+          setUtilisateur(me);
+        }}
       />
       {menuOuvert && <div className="menu-fond" onClick={() => setMenuOuvert(false)} />}
 
@@ -1489,7 +1493,26 @@ function TickerBandeau({ entreprises, dossiers }) {
 
 // ---------- Menu latéral et barre haute ----------
 
-function MenuLateral({ entrees, vue, onChoisir, ouvert, onFermer, utilisateur, onDeconnexion }) {
+function MenuLateral({ entrees, vue, onChoisir, ouvert, onFermer, utilisateur, onDeconnexion, onRenommer }) {
+  const peutRenommer = utilisateur.role === "admin" || utilisateur.role === "admin_secondaire";
+  const [edition, setEdition] = useState(false);
+  const [nomSaisi, setNomSaisi] = useState("");
+  const [enregistrement, setEnregistrement] = useState(false);
+  const [erreurNom, setErreurNom] = useState("");
+  const valider = async () => {
+    const nom = nomSaisi.trim();
+    if (!nom || nom === utilisateur.nom) { setEdition(false); setErreurNom(""); return; }
+    setEnregistrement(true);
+    try {
+      await onRenommer(nom);
+      setEdition(false);
+      setErreurNom("");
+    } catch (e) {
+      setErreurNom(e.message);
+    } finally {
+      setEnregistrement(false);
+    }
+  };
   const roleLibelle =
     utilisateur.role === "admin" || utilisateur.role === "admin_secondaire"
       ? "Vue admin"
@@ -1523,7 +1546,40 @@ function MenuLateral({ entrees, vue, onChoisir, ouvert, onFermer, utilisateur, o
         })}
       </nav>
       <div className="menu-utilisateur">
-        <div className="menu-utilisateur-nom">{utilisateur.nom}</div>
+        {edition ? (
+          <div>
+            <input
+              data-champ="mon-nom"
+              autoFocus
+              value={nomSaisi}
+              maxLength={60}
+              disabled={enregistrement}
+              aria-label="Mon nom"
+              onFocus={(e) => e.target.select()}
+              onChange={(e) => setNomSaisi(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") valider(); if (e.key === "Escape") { setEdition(false); setErreurNom(""); } }}
+              onBlur={valider}
+              style={{ width: "100%", boxSizing: "border-box", padding: "5px 8px", borderRadius: 8, border: "1px solid var(--accent)", background: "var(--surface)", color: "var(--text)", fontSize: 14, fontFamily: "'Inter', sans-serif" }}
+            />
+            {erreurNom && <div role="alert" style={{ color: "var(--negative)", fontSize: 12, marginTop: 4 }}>{erreurNom}</div>}
+          </div>
+        ) : (
+          <div className="menu-utilisateur-nom" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <span>{utilisateur.nom}</span>
+            {peutRenommer && (
+              <button
+                type="button"
+                data-action="renommer"
+                aria-label="Modifier mon nom"
+                title="Modifier mon nom"
+                onClick={() => { setNomSaisi(utilisateur.nom || ""); setErreurNom(""); setEdition(true); }}
+                style={{ background: "none", border: "none", padding: 2, cursor: "pointer", color: "var(--text-muted)", display: "inline-flex" }}
+              >
+                <Pencil size={13} />
+              </button>
+            )}
+          </div>
+        )}
         <span className="menu-utilisateur-role">{roleLibelle}</span>
         <button type="button" className="menu-deconnexion" onClick={onDeconnexion} title="Se déconnecter">
           <LogOut size={15} /> <span className="menu-deconnexion-texte">Se déconnecter</span>

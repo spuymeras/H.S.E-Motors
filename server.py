@@ -1003,6 +1003,24 @@ def changer_mon_mot_de_passe():
     return jsonify(ok=True)
 
 
+@app.put("/api/mon-nom")
+@login_required
+def changer_mon_nom():
+    """Nom affiché (menu, messagerie, filigrane), modifiable par les deux comptes admin. Les commerciaux
+    portent le nom de leur fiche commercial, gérée par l'admin."""
+    if not est_type_admin(g.user):
+        return jsonify(error="Réservé aux administrateurs"), 403
+    nom = " ".join(str((request.get_json(silent=True) or {}).get("nom") or "").split())
+    if not nom:
+        return jsonify(error="Le nom ne peut pas être vide"), 400
+    if len(nom) > 60:
+        return jsonify(error="Le nom ne peut pas dépasser 60 caractères"), 400
+    db = get_db()
+    db.execute("UPDATE utilisateurs SET nom = ? WHERE id = ?", (nom, g.user["id"]))
+    db.commit()
+    return jsonify(user_public(db.execute("SELECT * FROM utilisateurs WHERE id = ?", (g.user["id"],)).fetchone(), db))
+
+
 @app.put("/api/preferences/kpi-order")
 @login_required
 def sauvegarder_ordre_kpi():

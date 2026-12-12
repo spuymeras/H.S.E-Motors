@@ -68,6 +68,8 @@
   /* Coque de l'application : menu latéral fixe à gauche, contenu à droite.
      Sous 900 px, le menu devient un tiroir qui s'ouvre avec le bouton ☰. */
   .coque { display: flex; min-height: 100vh; }
+  /* Messagerie : rien ne s'imprime (impression, « Enregistrer en PDF »). */
+  @media print { [data-section="messagerie"] { display: none !important; } }
   .coque-principale { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   /* Largeur imposée : sans ça, la marge auto du contenu le ferait épouser la largeur d'un tableau large. */
   .corps-page { width: 100%; box-sizing: border-box; }
@@ -121,6 +123,9 @@
     font: 700 11px 'Inter', sans-serif; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
   }
   .menu-badge { margin-left: auto; }
+  /* Cases de montants (Suivi ventes) : pas de petites flèches +/- dans la case. */
+  input.sans-molette { -moz-appearance: textfield; appearance: textfield; }
+  input.sans-molette::-webkit-outer-spin-button, input.sans-molette::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
   .btn-menu-pastille { position: absolute; top: -7px; right: -7px; min-width: 18px; height: 18px; font-size: 10px; padding: 0 4px; }
   /* Suivi mandat sur écran moyen : le menu se réduit à une colonne d'icônes pour laisser toute la
      largeur au tableau (14 colonnes). Sur les autres pages, le menu garde sa taille normale. */
@@ -238,7 +243,7 @@
 <script type="text/babel" data-type="module" data-presets="react">
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { Car, TrendingUp, Users, LogOut, Plus, X, Pencil, Trash2, ShieldCheck, Search, RefreshCw, Target, Building2, Minimize2, Maximize2, Star, FileSpreadsheet, FileUp, Receipt, Wallet, PiggyBank, FastForward, Sun, Moon, Camera, Check, FileText, Download, Share2, ClipboardCheck, ExternalLink, LayoutDashboard, FolderOpen, FileSignature, Menu, Bell, UserSearch, MessageSquare } from "lucide-react";
+import { Car, TrendingUp, Users, LogOut, Plus, X, Pencil, Trash2, ShieldCheck, Search, RefreshCw, Target, Building2, Minimize2, Maximize2, Star, FileSpreadsheet, FileUp, Receipt, Wallet, PiggyBank, FastForward, Sun, Moon, Camera, Check, FileText, Download, Share2, ClipboardCheck, ExternalLink, LayoutDashboard, FolderOpen, FileSignature, Menu, Bell, UserSearch, MessageSquare, Send, ArrowLeft } from "lucide-react";
 
 // ---------- API ----------
 
@@ -345,6 +350,8 @@ export default function App() {
   const [avis, setAvis] = useState([]);
   const [mandats, setMandats] = useState([]);
   const [notifications, setNotifications] = useState([]); // commentaires non lus (rubrique Notifications)
+  const [nbMessages, setNbMessages] = useState(0); // messages non lus (rubrique Messagerie)
+  const [avecDemande, setAvecDemande] = useState(null); // conversation à ouvrir (toucher une notification de message)
   const [recherches, setRecherches] = useState([]);
   const [menuOuvert, setMenuOuvert] = useState(false);
   const [nouvelleVersion, setNouvelleVersion] = useState(false);
@@ -353,6 +360,7 @@ export default function App() {
   const jourCourant = useRef(new Date().toDateString());
   const actualisationEnCours = useRef(false);
   const rafraichirRef = useRef(null);
+  const [signalActualisation, setSignalActualisation] = useState(0); // +1 à chaque actualisation de l'appli
   const [entrepriseFiltre, setEntrepriseFiltre] = useState("toutes");
   const [commercialFiltre, setCommercialFiltre] = useState("tous");
   // Par défaut, l'app s'ouvre sur le mois en cours (pas "toutes les années/tous les
@@ -368,6 +376,7 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     if (params.has("google")) return "equipe";
     if (params.get("vue") === "notifications") return "notifications"; // clic sur une notification push
+    if (params.get("vue") === "messagerie") return "messagerie";
     return "tableau";
   });
   const [modalDossier, setModalDossier] = useState(null); // null | {} | dossier existant
@@ -388,6 +397,8 @@ export default function App() {
   const estAdminPrincipal = utilisateur?.role === "admin";
   const estAnimateur = utilisateur?.role === "animateur";
   const peutToutVoir = estAdmin || estAnimateur;
+  // Accès au suivi mandat et à ses notifications, que l'admin principal peut retirer à un compte admin secondaire.
+  const aAccesMandats = utilisateur?.acces_mandats !== false;
 
   useEffect(() => {
     setKpiOrder(utilisateur?.kpi_order || null);
@@ -488,6 +499,11 @@ export default function App() {
     setNotifications(rows);
   }, []);
 
+  const chargerMessagesNonLus = useCallback(async () => {
+    const r = await api("/api/messagerie/non-lus");
+    setNbMessages(r.total);
+  }, []);
+
   const chargerRecherches = useCallback(async () => {
     const rows = await api("/api/recherches-clients");
     setRecherches(rows);
@@ -505,7 +521,7 @@ export default function App() {
         setUtilisateur(me);
         const chargeurs = [chargerReferentiels(), chargerDossiers("toutes"), chargerDossiersTous(), chargerRefacturation(), chargerRetrocommissions(), chargerAvis()];
         if (me.role === "admin" || me.role === "admin_secondaire") chargeurs.push(chargerChargesFixes());
-        chargeurs.push(chargerMandats(), chargerRecherches(), chargerNotifications());
+        chargeurs.push(chargerMandats(), chargerRecherches(), chargerNotifications(), chargerMessagesNonLus());
         await Promise.all(chargeurs);
       } catch {
         setUtilisateur(null);
@@ -513,7 +529,7 @@ export default function App() {
         setChargement(false);
       }
     })();
-  }, [chargerReferentiels, chargerDossiers, chargerDossiersTous, chargerRefacturation, chargerChargesFixes, chargerRetrocommissions, chargerAvis, chargerMandats, chargerRecherches, chargerNotifications]);
+  }, [chargerReferentiels, chargerDossiers, chargerDossiersTous, chargerRefacturation, chargerChargesFixes, chargerRetrocommissions, chargerAvis, chargerMandats, chargerRecherches, chargerNotifications, chargerMessagesNonLus]);
 
   useEffect(() => {
     if (!menuOuvert) return;
@@ -534,12 +550,13 @@ export default function App() {
   const handleConnexion = async (me) => {
     setUtilisateur(me);
     // On arrive toujours sur le tableau de bord, sauf si l'on vient de toucher une notification.
-    setVue(new URLSearchParams(window.location.search).get("vue") === "notifications" ? "notifications" : "tableau");
+    const vueDemandee = new URLSearchParams(window.location.search).get("vue");
+    setVue(vueDemandee === "notifications" || vueDemandee === "messagerie" ? vueDemandee : "tableau");
     setChargement(true);
     try {
       const chargeurs = [chargerReferentiels(), chargerDossiers("toutes"), chargerDossiersTous(), chargerRefacturation(), chargerRetrocommissions(), chargerAvis()];
       if (me.role === "admin" || me.role === "admin_secondaire") chargeurs.push(chargerChargesFixes());
-      chargeurs.push(chargerMandats(), chargerRecherches(), chargerNotifications());
+      chargeurs.push(chargerMandats(), chargerRecherches(), chargerNotifications(), chargerMessagesNonLus());
       await Promise.all(chargeurs);
     } finally {
       setChargement(false);
@@ -567,8 +584,9 @@ export default function App() {
   const rafraichir = async () => {
     const chargeurs = [chargerReferentiels(), chargerDossiers(entrepriseFiltre), chargerDossiersTous(), chargerRefacturation(), chargerRetrocommissions(), chargerAvis()];
     if (estAdmin) chargeurs.push(chargerChargesFixes());
-    chargeurs.push(chargerMandats(), chargerRecherches(), chargerNotifications());
+    chargeurs.push(chargerMandats(), chargerRecherches(), chargerNotifications(), chargerMessagesNonLus());
     await Promise.all(chargeurs);
+    setSignalActualisation((n) => n + 1);
   };
 
   const actualiserManuellement = async () => {
@@ -592,18 +610,19 @@ export default function App() {
   // s'affiche une fois les notifications autorisées (voir « Rappels sur ce téléphone »).
   useEffect(() => {
     if (!("setAppBadge" in navigator)) return;
-    const nombre = utilisateur ? mandats.filter((m) => joursSansRappel(m) > SEUIL_RAPPEL_JOURS).length + notifications.length : 0;
+    const nombre = utilisateur ? mandats.filter((m) => joursSansRappel(m) > SEUIL_RAPPEL_JOURS).length + notifications.length + nbMessages : 0;
     const maj = nombre > 0 ? navigator.setAppBadge(nombre) : navigator.clearAppBadge();
     if (maj && maj.catch) maj.catch(() => {});
-  }, [mandats, notifications, utilisateur?.id, jourAffiche]);
+  }, [mandats, notifications, nbMessages, utilisateur?.id, jourAffiche]);
 
   // Toucher une notification alors que l'appli est déjà ouverte : le service worker nous demande
   // d'afficher la rubrique Notifications.
   useEffect(() => {
     if (!("serviceWorker" in navigator)) return undefined;
     const surMessage = (e) => {
-      if (e.data && e.data.type === "ouvrir-vue" && e.data.vue === "notifications") {
-        setVue("notifications");
+      if (e.data && e.data.type === "ouvrir-vue" && (e.data.vue === "notifications" || e.data.vue === "messagerie")) {
+        setVue(e.data.vue);
+        if (e.data.vue === "messagerie" && e.data.avec) setAvecDemande({ id: Number(e.data.avec), n: Date.now() });
         setMenuOuvert(false);
       }
       // Une notification vient d'arriver pendant que l'appli est ouverte : on recharge les données tout de suite.
@@ -614,6 +633,15 @@ export default function App() {
     navigator.serviceWorker.addEventListener("message", surMessage);
     return () => navigator.serviceWorker.removeEventListener("message", surMessage);
   }, []);
+
+  // Pastille de la Messagerie : on interroge le serveur toutes les 30 s (requête minuscule) et au retour sur l'appli.
+  useEffect(() => {
+    if (!utilisateur) return undefined;
+    const maj = () => { if (!document.hidden) chargerMessagesNonLus().catch(() => {}); };
+    const minuteur = setInterval(maj, 30 * 1000);
+    document.addEventListener("visibilitychange", maj);
+    return () => { clearInterval(minuteur); document.removeEventListener("visibilitychange", maj); };
+  }, [utilisateur?.id, chargerMessagesNonLus]);
 
   // Actualisation automatique : toutes les 15 min, au retour sur l'appli après une absence, et au
   // changement de jour (le décompte « 7 jours » et la pastille de notifications se recalculent).
@@ -655,6 +683,12 @@ export default function App() {
       document.removeEventListener("visibilitychange", surVisibilite);
     };
   }, [utilisateur?.id]);
+
+  // Un compte sans accès au suivi mandat qui arriverait sur ces rubriques (notification ancienne, lien)
+  // retombe sur le tableau de bord. À placer avant les « return » ci-dessous (ordre des hooks).
+  useEffect(() => {
+    if (utilisateur && !aAccesMandats && (vue === "notifications" || vue === "mandats")) setVue("tableau");
+  }, [utilisateur, aAccesMandats, vue]);
 
   if (chargement) {
     return <div style={styles.pageChargement}>Chargement…</div>;
@@ -785,14 +819,15 @@ export default function App() {
   // Rubriques du menu latéral, dans l'ordre d'affichage (les entrées réservées sont masquées).
   const entreesMenu = [
     { id: "tableau", libelle: "Tableau de bord", icone: LayoutDashboard },
-    { id: "notifications", libelle: "Notifications", icone: Bell, badge: nbNotifications },
+    aAccesMandats && { id: "notifications", libelle: "Notifications", icone: Bell, badge: nbNotifications },
+    { id: "messagerie", libelle: "Messagerie", icone: MessageSquare, badge: nbMessages, badgeLibelle: "non lus" },
     { id: "dossiers", libelle: "Dossiers", icone: FolderOpen },
     estAdmin && { id: "suivi", libelle: "Suivi ventes", icone: FileSpreadsheet },
     { id: "refacturation", libelle: "Refacturation", icone: Receipt },
     { id: "avis", libelle: "Avis Google", icone: Star },
     { id: "edl", libelle: "États des lieux", icone: ClipboardCheck },
     peutToutVoir && { id: "equipe", libelle: "Équipe & entreprises", icone: Users },
-    { id: "mandats", libelle: "Suivi mandat", icone: FileSignature },
+    aAccesMandats && { id: "mandats", libelle: "Suivi mandat", icone: FileSignature },
     { id: "recherches", libelle: "Recherche client", icone: UserSearch },
     estAdmin && { id: "charges", libelle: "Charges fixes", icone: Wallet },
   ].filter(Boolean);
@@ -832,7 +867,7 @@ export default function App() {
         actualisation={actualisation}
         theme={theme}
         onChangerTheme={setTheme}
-        nbNotifications={nbNotifications}
+        nbNotifications={nbNotifications + nbMessages}
       />
 
       <div style={vue === "mandats" || vue === "recherches" || vue === "suivi" ? { ...styles.corps, maxWidth: 1760 } : styles.corps} className="corps-page">
@@ -1074,7 +1109,7 @@ export default function App() {
           />
         )}
 
-        {vue === "notifications" && (
+        {vue === "notifications" && aAccesMandats && (
           <Notifications
             mandats={mandats}
             entreprises={entreprises}
@@ -1084,12 +1119,22 @@ export default function App() {
             onRafraichir={chargerMandats}
             onErreur={setErreur}
             onVoirMandat={() => choisirVue("mandats")}
+            onVoirDossier={() => choisirVue("dossiers")}
             commentaires={notifications}
             onCommentairesChange={chargerNotifications}
           />
         )}
 
-        {vue === "mandats" && (
+        {vue === "messagerie" && (
+          <Messagerie
+            utilisateur={utilisateur}
+            onErreur={setErreur}
+            onNonLus={setNbMessages}
+            avecDemande={avecDemande}
+          />
+        )}
+
+        {vue === "mandats" && aAccesMandats && (
           <SuiviMandat
             mandats={mandats}
             entreprises={entreprises}
@@ -1107,7 +1152,7 @@ export default function App() {
           />
         )}
 
-        {vue === "suivi" && estAdmin && <SuiviVentes entreprises={entreprises} onErreur={setErreur} />}
+        {vue === "suivi" && estAdmin && <SuiviVentes entreprises={entreprises} onErreur={setErreur} signalActualisation={signalActualisation} />}
 
         {vue === "recherches" && (
           <RechercheClient
@@ -1471,7 +1516,7 @@ function MenuLateral({ entrees, vue, onChoisir, ouvert, onFermer, utilisateur, o
             >
               <Icone size={18} />
               <span className="menu-libelle">{e.libelle}</span>
-              {e.badge > 0 && <span className="menu-badge" aria-label={`${e.badge} à traiter`}>{e.badge}</span>}
+              {e.badge > 0 && <span className="menu-badge" aria-label={`${e.badge} ${e.badgeLibelle || "à traiter"}`}>{e.badge}</span>}
             </button>
           );
         })}
@@ -3868,6 +3913,18 @@ function ComptesAdminSecondaire() {
     api("/api/admins-secondaires").then(setComptes).catch((e) => setErreur(e.message));
   }, []);
 
+  const basculerAccesMandats = async (c) => {
+    const nouveau = !c.acces_mandats;
+    if (!nouveau && !confirm(`Retirer à « ${c.nom} » l'accès au suivi mandat ? Elle ne verra plus la rubrique, ni les notifications et rappels de mandats.`)) return;
+    setErreur("");
+    try {
+      const maj = await api(`/api/admins-secondaires/${c.id}`, { method: "PUT", body: { acces_mandats: nouveau } });
+      setComptes((prec) => prec.map((x) => (x.id === c.id ? maj : x)));
+    } catch (e) {
+      setErreur(e.message);
+    }
+  };
+
   const supprimer = async (c) => {
     if (!confirm(`Retirer l'accès de « ${c.nom} » (${c.identifiant}) ? Elle sera déconnectée aussitôt et ne pourra plus se reconnecter.`)) return;
     setErreur("");
@@ -3891,6 +3948,7 @@ function ComptesAdminSecondaire() {
       <div style={{ ...styles.tauxAutoAide, marginTop: 0 }}>
         Un admin secondaire a exactement les mêmes accès que vous (dossiers, mandats, équipe, entreprises, états des lieux, refacturation,
         charges fixes, Google, bénéfice…), sauf un seul : créer ou retirer des comptes admin secondaire, que vous seul pouvez faire.
+        La colonne « Suivi mandat » vous permet de retirer à un compte la rubrique Suivi mandat et toutes ses notifications.
       </div>
 
       {erreur && <div style={styles.bandeauErreur}>{erreur}</div>}
@@ -3905,6 +3963,7 @@ function ComptesAdminSecondaire() {
               <tr>
                 <th style={styles.th}>Nom</th>
                 <th style={styles.th}>Identifiant</th>
+                <th style={styles.th}>Suivi mandat</th>
                 <th style={styles.th}></th>
               </tr>
             </thead>
@@ -3913,6 +3972,23 @@ function ComptesAdminSecondaire() {
                 <tr key={c.id} data-compte-id={c.id} style={styles.tr}>
                   <td style={styles.td}>{c.nom}</td>
                   <td style={styles.td}>{c.identifiant}</td>
+                  <td style={styles.td}>
+                    <button
+                      type="button"
+                      data-action="acces-mandats"
+                      role="switch"
+                      aria-checked={c.acces_mandats}
+                      aria-label={`Accès de ${c.nom} au suivi mandat`}
+                      title={c.acces_mandats ? "Accès au suivi mandat et à ses notifications — cliquer pour retirer" : "Accès retiré — cliquer pour rendre"}
+                      onClick={() => basculerAccesMandats(c)}
+                      style={{
+                        ...styles.puceFiltre, padding: "5px 12px", fontSize: 12.5, cursor: "pointer", fontWeight: 600,
+                        color: c.acces_mandats ? "var(--positive)" : "var(--negative)", borderColor: c.acces_mandats ? "var(--positive)" : "var(--negative)",
+                      }}
+                    >
+                      {c.acces_mandats ? "Accès" : "Retiré"}
+                    </button>
+                  </td>
                   <td style={{ ...styles.td, whiteSpace: "nowrap" }}>
                     <button style={styles.boutonIcone} onClick={() => supprimer(c)} title="Retirer l'accès"><Trash2 size={14} /></button>
                   </td>
@@ -4822,10 +4898,22 @@ function ilYa(iso) {
   return new Date(`${iso.replace(" ", "T")}Z`).toLocaleDateString("fr-FR");
 }
 
-function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutModifier, onRafraichir, onErreur, onVoirMandat, commentaires, onCommentairesChange }) {
+function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutModifier, onRafraichir, onErreur, onVoirMandat, onVoirDossier, commentaires, onCommentairesChange }) {
   const [entrepriseFiltre, setEntrepriseFiltre] = useState("toutes");
   const [commercialFiltre, setCommercialFiltre] = useState("tous");
   const [enCours, setEnCours] = useState(null);
+
+  // Deux catégories : « Suivi mandat » (commentaires sur un mandat + mandats à rappeler) et « Suivi vente »
+  // (documents d'un dossier incomplets ou validés). On ouvre sur celle qui contient du nouveau.
+  const estSuiviVente = (n) => n.type === "documents_incomplets" || n.type === "dossier_valide";
+  const notifsVente = commentaires.filter(estSuiviVente);
+  const notifsMandat = commentaires.filter((n) => !estSuiviVente(n));
+  const [onglet, setOnglet] = useState(() => {
+    const voulu = new URLSearchParams(window.location.search).get("onglet");
+    if (voulu === "vente" || voulu === "mandat") return voulu;
+    return notifsMandat.length === 0 && notifsVente.length > 0 ? "vente" : "mandat";
+  });
+  const liste = onglet === "vente" ? notifsVente : notifsMandat;
 
   // Tous les mandats (de l'utilisateur ou de tout le monde pour l'admin) dépassant le délai, les plus en retard d'abord.
   const aRappeler = mandats
@@ -4852,7 +4940,7 @@ function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutMo
   const toutMarquerLu = async () => {
     setEnCours("tout");
     try {
-      await api("/api/notifications/tout-lire", { method: "POST" });
+      await api("/api/notifications/tout-lire", { method: "POST", body: { categorie: onglet } });
       await onCommentairesChange();
     } catch (e) {
       onErreur(e.message);
@@ -4877,30 +4965,67 @@ function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutMo
     <div style={{ maxWidth: 820 }}>
       <RappelsTelephone onErreur={onErreur} />
 
-      {commentaires.length > 0 && (
+      <div role="tablist" aria-label="Catégories de notifications" style={{ display: "flex", gap: 8, marginBottom: 20, flexWrap: "wrap" }}>
+        {[
+          { id: "mandat", libelle: "Suivi mandat", nombre: notifsMandat.length + aRappeler.length },
+          { id: "vente", libelle: "Suivi vente", nombre: notifsVente.length },
+        ].map((o) => {
+          const actif = onglet === o.id;
+          return (
+            <button
+              key={o.id}
+              type="button"
+              role="tab"
+              aria-selected={actif}
+              data-onglet={o.id}
+              onClick={() => setOnglet(o.id)}
+              style={{
+                display: "inline-flex", alignItems: "center", gap: 8, padding: "9px 16px", borderRadius: 10, cursor: "pointer", fontSize: 14, fontWeight: 600,
+                fontFamily: "'Inter', sans-serif", color: actif ? "var(--text)" : "var(--text-muted)",
+                background: actif ? "color-mix(in srgb, var(--accent) 14%, var(--surface))" : "var(--surface)",
+                border: `1px solid ${actif ? "var(--accent)" : "var(--border)"}`,
+              }}
+            >
+              {o.libelle}
+              {o.nombre > 0 && (
+                <span style={{ minWidth: 20, padding: "1px 7px", borderRadius: 10, fontSize: 12, fontWeight: 700, textAlign: "center", background: "var(--negative)", color: "var(--bg)" }}>{o.nombre}</span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {liste.length > 0 && (
         <div style={{ marginBottom: 26 }} data-section="commentaires">
           <div style={styles.sectionHeader}>
             <h2 style={styles.sectionTitre}>
-              Commentaires non lus <span style={{ color: "var(--accent)" }}>({commentaires.length})</span>
+              Notifications non lues <span style={{ color: "var(--accent)" }}>({liste.length})</span>
             </h2>
-            {commentaires.length > 1 && peutModifier && (
+            {liste.length > 1 && peutModifier && (
               <button type="button" style={styles.boutonSecondaire} disabled={enCours === "tout"} onClick={toutMarquerLu}>Tout marquer comme lu</button>
             )}
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {commentaires.map((n) => (
+            {liste.map((n) => {
+              const estDossier = estSuiviVente(n);
+              const teinte = n.type === "documents_incomplets" ? "var(--negative)" : n.type === "dossier_valide" ? "var(--positive)" : "var(--accent)";
+              const titre = n.type === "documents_incomplets" ? "Dossier incomplet" : n.type === "dossier_valide" ? "Dossier validé" : `Commentaire de ${n.auteur}`;
+              const Icone = n.type === "documents_incomplets" ? FileText : n.type === "dossier_valide" ? Check : MessageSquare;
+              return (
               <div
                 key={n.id}
                 data-commentaire-id={n.id}
+                data-type={n.type}
                 style={{
-                  background: "color-mix(in srgb, var(--accent) 8%, var(--surface))", border: "1px solid color-mix(in srgb, var(--accent) 35%, var(--border))",
-                  borderLeft: "4px solid var(--accent)", borderRadius: 12, padding: "14px 16px",
+                  background: `color-mix(in srgb, ${teinte} 8%, var(--surface))`, border: `1px solid color-mix(in srgb, ${teinte} 35%, var(--border))`,
+                  borderLeft: `4px solid ${teinte}`, borderRadius: 12, padding: "14px 16px",
                 }}
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, fontSize: 15, minWidth: 0 }}>
-                    <MessageSquare size={16} color="var(--accent)" style={{ flexShrink: 0 }} />
-                    <span>Commentaire de {n.auteur}</span>
+                    <Icone size={16} color={teinte} style={{ flexShrink: 0 }} />
+                    <span>{titre}</span>
+                    {estDossier && <span style={{ fontWeight: 400, fontSize: 12.5, color: "var(--text-muted)" }}>par {n.auteur}</span>}
                   </div>
                   <span style={{ color: "var(--text-muted)", fontSize: 12.5, whiteSpace: "nowrap" }}>{ilYa(n.cree_le)}</span>
                 </div>
@@ -4912,105 +5037,510 @@ function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutMo
                       <Check size={15} strokeWidth={2.5} /> {enCours === `c${n.id}` ? "Enregistrement…" : "Marquer comme lu"}
                     </button>
                   )}
-                  <button type="button" style={styles.boutonSecondaire} onClick={() => onVoirMandat(n)}>Voir le mandat</button>
+                  {estDossier ? (
+                    <button type="button" style={styles.boutonSecondaire} onClick={() => onVoirDossier(n)}>Voir le dossier</button>
+                  ) : (
+                    <button type="button" style={styles.boutonSecondaire} onClick={() => onVoirMandat(n)}>Voir le mandat</button>
+                  )}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
 
-      {peutToutVoir && entreprises.length > 1 && (
-        <FiltreEntreprises
-          entreprises={entreprises}
-          entrepriseFiltre={entrepriseFiltre}
-          setEntrepriseFiltre={(v) => { setEntrepriseFiltre(v); setCommercialFiltre("tous"); }}
-        />
-      )}
-      {peutToutVoir && (
-        <div style={styles.filtreRangee}>
-          <select style={styles.selectFiltre} value={commercialFiltre} onChange={(e) => setCommercialFiltre(e.target.value)} aria-label="Filtrer par commercial">
-            <option value="tous">Tous les commerciaux ({aRappeler.filter(dansEntreprise).length})</option>
-            {commerciauxFiltrables.map((c) => (
-              <option key={c.id} value={String(c.id)}>{c.nom} ({nbPour(c)})</option>
-            ))}
-          </select>
+      {onglet === "vente" && liste.length === 0 && (
+        <div style={styles.videEtat} data-section="vente-vide">
+          {peutToutVoir
+            ? "Ici arrivent les notifications « Dossier incomplet » et « Dossier validé ». Elles sont envoyées au commercial du dossier quand les documents sont renseignés dans le Suivi ventes."
+            : "Aucune notification de suivi vente non lue. Tu seras prévenu ici quand les documents d'un de tes dossiers seront validés ou incomplets."}
         </div>
       )}
 
-      <div style={styles.sectionHeader}>
-        <h2 style={styles.sectionTitre}>
-          Mandats à rappeler {visibles.length > 0 && <span style={{ color: "var(--negative)" }}>({visibles.length})</span>}
-        </h2>
+      {onglet === "mandat" && (
+        <>
+        {peutToutVoir && entreprises.length > 1 && (
+          <FiltreEntreprises
+            entreprises={entreprises}
+            entrepriseFiltre={entrepriseFiltre}
+            setEntrepriseFiltre={(v) => { setEntrepriseFiltre(v); setCommercialFiltre("tous"); }}
+          />
+        )}
+        {peutToutVoir && (
+          <div style={styles.filtreRangee}>
+            <select style={styles.selectFiltre} value={commercialFiltre} onChange={(e) => setCommercialFiltre(e.target.value)} aria-label="Filtrer par commercial">
+              <option value="tous">Tous les commerciaux ({aRappeler.filter(dansEntreprise).length})</option>
+              {commerciauxFiltrables.map((c) => (
+                <option key={c.id} value={String(c.id)}>{c.nom} ({nbPour(c)})</option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        <div style={styles.sectionHeader}>
+          <h2 style={styles.sectionTitre}>
+            Mandats à rappeler {visibles.length > 0 && <span style={{ color: "var(--negative)" }}>({visibles.length})</span>}
+          </h2>
+        </div>
+        <div style={{ ...styles.tauxAutoAide, marginTop: 0 }}>
+          Un mandat apparaît ici quand plus de {SEUIL_RAPPEL_JOURS} jours se sont écoulés depuis le dernier appel (ou depuis son entrée en stock
+          si aucun appel n'est noté). « Relance faite » remet le compteur à zéro : le mandat reviendra dans {SEUIL_RAPPEL_JOURS} jours.
+        </div>
+
+        {visibles.length === 0 ? (
+          <div style={styles.videEtat}>
+            {aRappeler.length === 0
+              ? `Rien à relancer : tous les mandats ont été rappelés il y a moins de ${SEUIL_RAPPEL_JOURS} jours.`
+              : "Rien à relancer pour ce filtre."}
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {visibles.map((m) => {
+              const jours = joursSansRappel(m);
+              const ent = nomEntreprise(m.entreprise_id);
+              return (
+                <div
+                  key={m.id}
+                  data-mandat-id={m.id}
+                  style={{
+                    background: "color-mix(in srgb, var(--negative) 7%, var(--surface))", border: "1px solid color-mix(in srgb, var(--negative) 35%, var(--border))",
+                    borderLeft: "4px solid var(--negative)", borderRadius: 12, padding: "14px 16px",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 600, fontSize: 15 }}>{m.marque} {m.modele}</div>
+                      <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 3 }}>
+                        {m.date_dernier_appel
+                          ? `Dernier appel le ${fmtDateJour(m.date_dernier_appel)}`
+                          : `Jamais appelé · en stock depuis le ${fmtDateJour(m.date_entree_stock)}`}
+                        {peutToutVoir && m.commercial_nom ? ` · ${m.commercial_nom}` : ""}
+                        {peutToutVoir && entreprises.length > 1 && ent ? (
+                          <span style={{ marginLeft: 6 }}>
+                            <span style={{ ...styles.puceCouleur, background: ent.couleur, display: "inline-block", marginRight: 4 }} />{ent.nom}
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+                    <span style={{ color: "var(--negative)", fontWeight: 700, fontSize: 13.5, whiteSpace: "nowrap" }}>
+                      {m.date_dernier_appel ? `il y a ${jours} j` : `${jours} j sans appel`}
+                    </span>
+                  </div>
+                  {m.commentaire_orkhan && (
+                    <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 8, fontStyle: "italic", overflowWrap: "anywhere" }}>
+                      « {m.commentaire_orkhan} »
+                    </div>
+                  )}
+                  <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+                    {peutModifier && (
+                      <button
+                        type="button"
+                        data-action="relance-faite"
+                        disabled={enCours === m.id}
+                        onClick={() => relancer(m)}
+                        style={{ ...styles.boutonAjout, background: "var(--positive)", opacity: enCours === m.id ? 0.6 : 1 }}
+                      >
+                        <Check size={15} strokeWidth={2.5} /> {enCours === m.id ? "Enregistrement…" : "Relance faite"}
+                      </button>
+                    )}
+                    <button type="button" style={styles.boutonSecondaire} onClick={() => onVoirMandat(m)}>Voir le mandat</button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        </>
+      )}
+    </div>
+  );
+}
+
+// ---------- Messagerie interne ----------
+//
+// Chaque compte peut écrire à n'importe quel autre ; les conversations sont privées entre les deux personnes.
+// Le serveur est interrogé régulièrement (toutes les 4 s dans la conversation ouverte, toutes les 8 s pour la
+// liste) ; quand l'appli est fermée, c'est la notification sur le téléphone qui prévient.
+
+const dateMsg = (iso) => new Date(`${iso.replace(" ", "T")}Z`);
+const heureMsg = (iso) => dateMsg(iso).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+function jourMsg(iso) {
+  const d = dateMsg(iso);
+  const meme = (a, b) => a.toDateString() === b.toDateString();
+  if (meme(d, new Date())) return "Aujourd'hui";
+  if (meme(d, new Date(Date.now() - 24 * 3600 * 1000))) return "Hier";
+  return d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+}
+function heureOuJourMsg(iso) {
+  const d = dateMsg(iso);
+  if (d.toDateString() === new Date().toDateString()) return heureMsg(iso);
+  return d.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" });
+}
+
+function Avatar({ nom, taille = 38 }) {
+  return (
+    <span
+      aria-hidden="true"
+      style={{
+        width: taille, height: taille, borderRadius: "50%", flexShrink: 0, display: "inline-flex", alignItems: "center", justifyContent: "center",
+        background: "color-mix(in srgb, var(--accent) 20%, var(--surface))", color: "var(--accent)", fontWeight: 700, fontSize: taille * 0.4,
+      }}
+    >
+      {(nom || "?").trim().charAt(0).toUpperCase()}
+    </span>
+  );
+}
+
+// Protection de la Messagerie contre les captures d'écran. Un site web ne peut ni bloquer ni détecter une
+// capture faite avec les boutons du téléphone : on réduit donc au maximum ce qui est possible. Le contenu est
+// masqué dès que l'appli passe en arrière-plan ou perd le focus (sélecteur d'applications, outil de capture
+// ouvert), pendant qu'on appuie sur Cmd/Windows + Maj (Cmd+Maj+3/4/5, Windows+Maj+S), après « Impr écran » et
+// à l'impression. Un filigrane au nom de la personne rend toute capture identifiable.
+function useMasqueCapture() {
+  const [masque, setMasque] = useState(false);
+  useEffect(() => {
+    const etat = { sansFocus: false, combo: false, jusqua: 0 };
+    let minuteur = null;
+    const maj = () => setMasque(document.hidden || etat.sansFocus || etat.combo || Date.now() < etat.jusqua);
+    const masquerPour = (ms) => {
+      etat.jusqua = Date.now() + ms;
+      clearTimeout(minuteur);
+      minuteur = setTimeout(maj, ms + 30);
+      maj();
+    };
+    const videPressePapiers = () => { try { navigator.clipboard.writeText(" ").catch(() => {}); } catch { /* sans conséquence */ } };
+    const surPerteFocus = () => { etat.sansFocus = true; maj(); };
+    const surRetourFocus = () => { etat.sansFocus = false; etat.combo = false; maj(); };
+    const surVisibilite = () => { if (!document.hidden) { etat.sansFocus = false; etat.combo = false; } maj(); };
+    const surTouche = (e) => {
+      etat.combo = Boolean(e.metaKey && e.shiftKey);
+      if (e.key === "PrintScreen") { masquerPour(4000); videPressePapiers(); return; }
+      if ((e.metaKey || e.ctrlKey) && String(e.key).toLowerCase() === "p") masquerPour(3000);
+      if (e.metaKey && e.shiftKey && ["3", "4", "5", "s", "S"].includes(e.key)) masquerPour(4000);
+      maj();
+    };
+    const surInteraction = () => { if (etat.sansFocus) { etat.sansFocus = false; maj(); } };
+    const surImpression = () => masquerPour(4000);
+    window.addEventListener("blur", surPerteFocus);
+    window.addEventListener("focus", surRetourFocus);
+    window.addEventListener("pageshow", surRetourFocus);
+    window.addEventListener("pagehide", surPerteFocus);
+    window.addEventListener("beforeprint", surImpression);
+    document.addEventListener("visibilitychange", surVisibilite);
+    document.addEventListener("keydown", surTouche, true);
+    document.addEventListener("keyup", surTouche, true);
+    document.addEventListener("pointerdown", surInteraction, true);
+    maj();
+    return () => {
+      clearTimeout(minuteur);
+      window.removeEventListener("blur", surPerteFocus);
+      window.removeEventListener("focus", surRetourFocus);
+      window.removeEventListener("pageshow", surRetourFocus);
+      window.removeEventListener("pagehide", surPerteFocus);
+      window.removeEventListener("beforeprint", surImpression);
+      document.removeEventListener("visibilitychange", surVisibilite);
+      document.removeEventListener("keydown", surTouche, true);
+      document.removeEventListener("keyup", surTouche, true);
+      document.removeEventListener("pointerdown", surInteraction, true);
+    };
+  }, []);
+  return masque;
+}
+
+// Filigrane : le nom de la personne répété en diagonale, très discret mais présent sur toute capture.
+function imageFiligrane(nom) {
+  const echappe = String(nom).replace(/[<>&"']/g, "");
+  const date = new Date().toLocaleDateString("fr-FR");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="170"><text x="150" y="85" text-anchor="middle" transform="rotate(-24 150 85)" font-family="Inter, Arial, sans-serif" font-size="15" font-weight="600" fill="rgba(128,128,128,0.2)">${echappe} · ${date}</text></svg>`;
+  return `url("data:image/svg+xml;utf8,${encodeURIComponent(svg)}")`;
+}
+
+function Messagerie({ utilisateur, onErreur, onNonLus, avecDemande }) {
+  const masque = useMasqueCapture();
+  const filigrane = React.useMemo(() => imageFiligrane(utilisateur.nom || utilisateur.identifiant || ""), [utilisateur.nom, utilisateur.identifiant]);
+  // Ni copier, ni couper, ni menu contextuel, ni glisser-déposer sur les messages (la zone de saisie reste libre).
+  const bloquer = (e) => { if (!(e.target.closest && e.target.closest("textarea, input"))) e.preventDefault(); };
+  const [contacts, setContacts] = useState(null);
+  const [avec, setAvec] = useState(() => Number(new URLSearchParams(window.location.search).get("avec")) || null);
+  const [recherche, setRecherche] = useState("");
+  const [large, setLarge] = useState(window.innerWidth >= 860);
+  useEffect(() => {
+    const maj = () => setLarge(window.innerWidth >= 860);
+    window.addEventListener("resize", maj);
+    return () => window.removeEventListener("resize", maj);
+  }, []);
+  useEffect(() => { if (avecDemande) setAvec(avecDemande.id); }, [avecDemande]);
+
+  const chargerContacts = useCallback(async (premier = false) => {
+    try {
+      const rows = await api("/api/messagerie/contacts");
+      setContacts(rows);
+      onNonLus(rows.reduce((somme, c) => somme + c.non_lus, 0));
+    } catch (e) {
+      if (premier) onErreur(e.message);
+    }
+  }, [onNonLus, onErreur]);
+  useEffect(() => {
+    chargerContacts(true);
+    const minuteur = setInterval(() => { if (!document.hidden) chargerContacts(); }, 8000);
+    return () => clearInterval(minuteur);
+  }, [chargerContacts]);
+
+  if (contacts === null) return <div style={styles.videEtat}>Chargement…</div>;
+
+  const contact = contacts.find((c) => c.id === avec) || null;
+  const filtres = contacts.filter((c) => !recherche.trim() || `${c.nom} ${c.entreprise || ""} ${c.role}`.toLowerCase().includes(recherche.trim().toLowerCase()));
+
+  const liste = (
+    <div data-section="messagerie-contacts" style={{ display: "flex", flexDirection: "column", minHeight: 0, width: large ? 320 : "100%", flexShrink: 0, background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, overflow: "hidden" }}>
+      <div style={{ padding: 12, borderBottom: "1px solid var(--border)" }}>
+        <div style={{ position: "relative" }}>
+          <Search size={15} color="var(--text-muted)" style={{ position: "absolute", left: 10, top: 11 }} />
+          <input
+            type="search"
+            placeholder="Rechercher une personne"
+            aria-label="Rechercher une personne"
+            value={recherche}
+            onChange={(e) => setRecherche(e.target.value)}
+            style={{ ...styles.input, width: "100%", boxSizing: "border-box", paddingLeft: 32, userSelect: "text", WebkitUserSelect: "text" }}
+          />
+        </div>
       </div>
-      <div style={{ ...styles.tauxAutoAide, marginTop: 0 }}>
-        Un mandat apparaît ici quand plus de {SEUIL_RAPPEL_JOURS} jours se sont écoulés depuis le dernier appel (ou depuis son entrée en stock
-        si aucun appel n'est noté). « Relance faite » remet le compteur à zéro : le mandat reviendra dans {SEUIL_RAPPEL_JOURS} jours.
+      <div style={{ overflowY: "auto", flex: 1 }}>
+        {filtres.length === 0 && <div style={{ padding: 18, color: "var(--text-muted)", fontSize: 13.5 }}>Aucune personne trouvée.</div>}
+        {filtres.map((c) => {
+          const actif = c.id === avec;
+          return (
+            <button
+              key={c.id}
+              type="button"
+              data-contact-id={c.id}
+              onClick={() => setAvec(c.id)}
+              style={{
+                display: "flex", alignItems: "center", gap: 11, width: "100%", padding: "11px 14px", textAlign: "left", cursor: "pointer", border: "none",
+                borderBottom: "1px solid var(--border)", fontFamily: "'Inter', sans-serif", color: "var(--text)",
+                background: actif ? "color-mix(in srgb, var(--accent) 12%, var(--surface))" : "transparent",
+              }}
+            >
+              <Avatar nom={c.nom} />
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline" }}>
+                  <span style={{ fontWeight: c.non_lus ? 700 : 600, fontSize: 14, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.nom}</span>
+                  {c.dernier && <span style={{ fontSize: 11.5, color: "var(--text-muted)", flexShrink: 0 }}>{heureOuJourMsg(c.dernier.cree_le)}</span>}
+                </span>
+                <span style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", marginTop: 2 }}>
+                  <span style={{ fontSize: 12.5, color: c.non_lus ? "var(--text)" : "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {c.dernier ? `${c.dernier.de_moi ? "Vous : " : ""}${c.dernier.texte.replace(/\s+/g, " ")}` : `${c.role}${c.entreprise ? ` · ${c.entreprise}` : ""}`}
+                  </span>
+                  {c.non_lus > 0 && (
+                    <span style={{ minWidth: 20, padding: "1px 7px", borderRadius: 10, fontSize: 12, fontWeight: 700, textAlign: "center", background: "var(--negative)", color: "var(--bg)", flexShrink: 0 }}>{c.non_lus}</span>
+                  )}
+                </span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  const conversation = contact ? (
+    <Conversation
+      key={contact.id}
+      contact={contact}
+      large={large}
+      onRetour={() => setAvec(null)}
+      onLu={() => chargerContacts()}
+      onEnvoye={() => chargerContacts()}
+      onErreur={onErreur}
+    />
+  ) : (
+    <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, color: "var(--text-muted)", fontSize: 14, padding: 20, textAlign: "center" }}>
+      Choisis une personne pour discuter.
+    </div>
+  );
+
+  return (
+    <div
+      data-section="messagerie"
+      data-masque={masque ? "oui" : "non"}
+      onCopy={bloquer}
+      onCut={bloquer}
+      onContextMenu={bloquer}
+      onDragStart={bloquer}
+      style={{ position: "relative", height: "calc(100dvh - 150px)", minHeight: 440, userSelect: "none", WebkitUserSelect: "none", WebkitTouchCallout: "none" }}
+    >
+      <div style={{ display: "flex", gap: 16, height: "100%", visibility: masque ? "hidden" : "visible" }}>
+        {large ? <>{liste}{conversation}</> : contact ? conversation : liste}
+      </div>
+      {!masque && (
+        <div aria-hidden="true" data-filigrane="oui" style={{ position: "absolute", inset: 0, pointerEvents: "none", zIndex: 5, backgroundImage: filigrane, backgroundRepeat: "repeat" }} />
+      )}
+      {masque && (
+        <div data-section="messagerie-masquee" style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 10, textAlign: "center", padding: 24, background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, color: "var(--text-muted)" }}>
+          <ShieldCheck size={34} color="var(--accent)" />
+          <div style={{ fontWeight: 700, color: "var(--text)", fontSize: 16 }}>Messagerie protégée</div>
+          <div style={{ fontSize: 13.5, maxWidth: 340 }}>Le contenu est masqué quand l'appli n'est pas au premier plan. Reviens sur cette fenêtre pour l'afficher.</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Conversation({ contact, large, onRetour, onLu, onEnvoye, onErreur }) {
+  const [messages, setMessages] = useState(null);
+  const [dernierLu, setDernierLu] = useState(0);
+  const [texte, setTexte] = useState("");
+  const [envoi, setEnvoi] = useState(false);
+  const zone = useRef(null);
+  const champ = useRef(null);
+  const collee = useRef(true); // la liste suit les nouveaux messages tant qu'on est en bas
+  const dernierId = useRef(0);
+
+  useEffect(() => {
+    let actif = true;
+    const charger = async (initial) => {
+      try {
+        const lire = document.hidden ? "" : "&lire=1";
+        const r = await api(`/api/messagerie/${contact.id}?apres=${initial ? 0 : dernierId.current}${lire}`);
+        if (!actif) return;
+        setDernierLu(r.dernier_lu_id);
+        if (initial) {
+          setMessages(r.messages);
+        } else if (r.messages.length) {
+          setMessages((prec) => {
+            const connus = new Set(prec.map((m) => m.id));
+            return [...prec, ...r.messages.filter((m) => !connus.has(m.id))].sort((a, b) => a.id - b.id);
+          });
+        }
+        if (r.messages.length) dernierId.current = Math.max(dernierId.current, r.messages[r.messages.length - 1].id);
+        if (lire && (initial || r.messages.some((m) => !m.de_moi))) onLu();
+      } catch (e) {
+        if (initial && actif) onErreur(e.message);
+      }
+    };
+    charger(true);
+    const minuteur = setInterval(() => { if (!document.hidden) charger(false); }, 4000);
+    const auRetour = () => { if (!document.hidden) charger(false); };
+    document.addEventListener("visibilitychange", auRetour);
+    return () => { actif = false; clearInterval(minuteur); document.removeEventListener("visibilitychange", auRetour); };
+  }, [contact.id]);
+
+  useEffect(() => {
+    if (zone.current && collee.current) zone.current.scrollTop = zone.current.scrollHeight;
+  }, [messages]);
+
+  const envoyer = async () => {
+    const propre = texte.trim();
+    if (!propre || envoi) return;
+    setEnvoi(true);
+    try {
+      const m = await api(`/api/messagerie/${contact.id}`, { method: "POST", body: { texte: propre } });
+      collee.current = true;
+      setMessages((prec) => (prec.some((x) => x.id === m.id) ? prec : [...prec, m].sort((a, b) => a.id - b.id)));
+      setTexte("");
+      if (champ.current) champ.current.style.height = "auto";
+      onEnvoye();
+    } catch (e) {
+      onErreur(e.message);
+    } finally {
+      setEnvoi(false);
+      if (champ.current) champ.current.focus();
+    }
+  };
+
+  const dernierDeMoi = messages ? [...messages].reverse().find((m) => m.de_moi) : null;
+  let jourPrecedent = null;
+
+  return (
+    <div data-section="messagerie-conversation" style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, overflow: "hidden" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 11, padding: "11px 14px", borderBottom: "1px solid var(--border)" }}>
+        {!large && (
+          <button type="button" data-action="retour-contacts" onClick={onRetour} aria-label="Retour aux conversations" style={{ background: "transparent", border: "1px solid var(--border)", borderRadius: 8, color: "var(--text)", cursor: "pointer", padding: 7, display: "flex" }}>
+            <ArrowLeft size={18} />
+          </button>
+        )}
+        <Avatar nom={contact.nom} />
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontWeight: 700, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{contact.nom}</div>
+          <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>{contact.role}{contact.entreprise ? ` · ${contact.entreprise}` : ""}</div>
+        </div>
       </div>
 
-      {visibles.length === 0 ? (
-        <div style={styles.videEtat}>
-          {aRappeler.length === 0
-            ? `Rien à relancer : tous les mandats ont été rappelés il y a moins de ${SEUIL_RAPPEL_JOURS} jours.`
-            : "Rien à relancer pour ce filtre."}
-        </div>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          {visibles.map((m) => {
-            const jours = joursSansRappel(m);
-            const ent = nomEntreprise(m.entreprise_id);
-            return (
+      <div
+        ref={zone}
+        data-zone="messages"
+        onScroll={(e) => { const z = e.currentTarget; collee.current = z.scrollHeight - z.scrollTop - z.clientHeight < 80; }}
+        style={{ flex: 1, overflowY: "auto", padding: "14px 14px 6px", display: "flex", flexDirection: "column", gap: 4 }}
+      >
+        {messages === null && <div style={{ color: "var(--text-muted)", fontSize: 13.5, textAlign: "center", marginTop: 20 }}>Chargement…</div>}
+        {messages && messages.length === 0 && (
+          <div style={{ color: "var(--text-muted)", fontSize: 13.5, textAlign: "center", marginTop: 20 }}>Aucun message pour l'instant. Écris le premier !</div>
+        )}
+        {messages && messages.map((m) => {
+          const jour = jourMsg(m.cree_le);
+          const separateur = jour !== jourPrecedent;
+          jourPrecedent = jour;
+          return (
+            <React.Fragment key={m.id}>
+              {separateur && (
+                <div style={{ alignSelf: "center", margin: "10px 0 6px", padding: "2px 12px", borderRadius: 10, fontSize: 12, color: "var(--text-muted)", background: "var(--bg)", textTransform: "capitalize" }}>{jour}</div>
+              )}
               <div
-                key={m.id}
-                data-mandat-id={m.id}
+                data-message-id={m.id}
+                data-de-moi={m.de_moi ? "oui" : "non"}
                 style={{
-                  background: "color-mix(in srgb, var(--negative) 7%, var(--surface))", border: "1px solid color-mix(in srgb, var(--negative) 35%, var(--border))",
-                  borderLeft: "4px solid var(--negative)", borderRadius: 12, padding: "14px 16px",
+                  alignSelf: m.de_moi ? "flex-end" : "flex-start", maxWidth: "80%", padding: "8px 12px 6px", fontSize: 14.5, lineHeight: 1.4,
+                  borderRadius: m.de_moi ? "14px 14px 4px 14px" : "14px 14px 14px 4px",
+                  background: m.de_moi ? "var(--accent)" : "var(--bg)", color: m.de_moi ? "var(--on-accent)" : "var(--text)",
+                  border: m.de_moi ? "none" : "1px solid var(--border)",
                 }}
               >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontWeight: 600, fontSize: 15 }}>{m.marque} {m.modele}</div>
-                    <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 3 }}>
-                      {m.date_dernier_appel
-                        ? `Dernier appel le ${fmtDateJour(m.date_dernier_appel)}`
-                        : `Jamais appelé · en stock depuis le ${fmtDateJour(m.date_entree_stock)}`}
-                      {peutToutVoir && m.commercial_nom ? ` · ${m.commercial_nom}` : ""}
-                      {peutToutVoir && entreprises.length > 1 && ent ? (
-                        <span style={{ marginLeft: 6 }}>
-                          <span style={{ ...styles.puceCouleur, background: ent.couleur, display: "inline-block", marginRight: 4 }} />{ent.nom}
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                  <span style={{ color: "var(--negative)", fontWeight: 700, fontSize: 13.5, whiteSpace: "nowrap" }}>
-                    {m.date_dernier_appel ? `il y a ${jours} j` : `${jours} j sans appel`}
-                  </span>
-                </div>
-                {m.commentaire_orkhan && (
-                  <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 8, fontStyle: "italic", overflowWrap: "anywhere" }}>
-                    « {m.commentaire_orkhan} »
-                  </div>
-                )}
-                <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
-                  {peutModifier && (
-                    <button
-                      type="button"
-                      data-action="relance-faite"
-                      disabled={enCours === m.id}
-                      onClick={() => relancer(m)}
-                      style={{ ...styles.boutonAjout, background: "var(--positive)", opacity: enCours === m.id ? 0.6 : 1 }}
-                    >
-                      <Check size={15} strokeWidth={2.5} /> {enCours === m.id ? "Enregistrement…" : "Relance faite"}
-                    </button>
-                  )}
-                  <button type="button" style={styles.boutonSecondaire} onClick={() => onVoirMandat(m)}>Voir le mandat</button>
-                </div>
+                <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{m.texte}</div>
+                <div style={{ fontSize: 11, opacity: 0.7, textAlign: "right", marginTop: 2 }}>{heureMsg(m.cree_le)}</div>
               </div>
-            );
-          })}
-        </div>
-      )}
+              {dernierDeMoi && m.id === dernierDeMoi.id && (
+                <div data-statut="message" style={{ alignSelf: "flex-end", fontSize: 11.5, color: "var(--text-muted)", marginBottom: 2 }}>
+                  {m.id <= dernierLu ? "Lu" : "Envoyé"}
+                </div>
+              )}
+            </React.Fragment>
+          );
+        })}
+      </div>
+
+      <div style={{ display: "flex", gap: 8, alignItems: "flex-end", padding: 12, borderTop: "1px solid var(--border)" }}>
+        <textarea
+          ref={champ}
+          rows={1}
+          data-champ="message"
+          aria-label={`Message à ${contact.nom}`}
+          placeholder="Écrire un message…"
+          maxLength={2000}
+          value={texte}
+          onChange={(e) => {
+            setTexte(e.target.value);
+            e.target.style.height = "auto";
+            e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
+          }}
+          onKeyDown={(e) => {
+            // Sur ordinateur, Entrée envoie (Maj+Entrée = retour à la ligne). Sur téléphone, Entrée = retour à la ligne.
+            if (large && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); envoyer(); }
+          }}
+          style={{ ...styles.input, flex: 1, boxSizing: "border-box", resize: "none", minHeight: 42, maxHeight: 140, fontSize: 15, lineHeight: 1.4, userSelect: "text", WebkitUserSelect: "text" }}
+        />
+        <button
+          type="button"
+          data-action="envoyer-message"
+          disabled={envoi || !texte.trim()}
+          onClick={envoyer}
+          style={{ ...styles.boutonAjout, height: 42, opacity: envoi || !texte.trim() ? 0.5 : 1 }}
+          aria-label="Envoyer"
+        >
+          <Send size={16} />{large ? "Envoyer" : ""}
+        </button>
+      </div>
     </div>
   );
 }
@@ -5020,7 +5550,7 @@ function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutMo
 // Une table par commercial, groupée par entreprise, comme l'ancien fichier Excel. Les colonnes grisées
 // viennent du dossier saisi par le commercial (automatique) ; les autres se remplissent ici, case par case.
 
-const SUIVI_STATUTS_OPTIONS = ["", "Oui", "Non"];
+const SUIVI_DOCUMENTS_OPTIONS = ["", "Complet", "Incomplet"];
 
 // Montant total TTC = frais inter + montant CashSentinel (calculé ici pour suivre la saisie en direct ;
 // le serveur applique la même règle).
@@ -5028,7 +5558,15 @@ const totalTtcLigne = (l) => Math.round(((l.frais_inter || 0) + (l.montant_cashs
 
 // Colonnes dans l'ordre de l'ancien tableau. auto = vient du dossier ; sinon champ saisi par l'admin.
 const SUIVI_COLONNES = [
-  { titre: "Voiture", auto: (l) => l.voiture, largeur: 100 },
+  {
+    titre: "Voiture", largeur: 118,
+    auto: (l) => (
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 3 }}>
+        {l.livre && <PuceLivre />}
+        <span>{l.voiture}</span>
+      </div>
+    ),
+  },
   { titre: "Plaque", auto: (l) => l.plaque || "—", largeur: 72, mono: true },
   { titre: "Nom", auto: (l) => l.client, largeur: 80 },
   { titre: "Frais inter", auto: (l) => fmtEUR(l.frais_inter), largeur: 64, droite: true },
@@ -5037,14 +5575,13 @@ const SUIVI_COLONNES = [
   { titre: "Montant CashSentinel", champ: "montant_cashsentinel", type: "nombre", largeur: 80 },
   { titre: "Frais CashSentinel", champ: "frais_cashsentinel", type: "nombre", largeur: 80 },
   { titre: "Date CashSentinel", champ: "date_cashsentinel", type: "date", largeur: 112 },
-  { titre: "Drive acheteur", champ: "drive_acheteur", type: "statut", largeur: 66 },
-  { titre: "Manquant", champ: "manquant_acheteur", type: "texte", largeur: 80 },
-  { titre: "Drive vendeur", champ: "drive_vendeur", type: "statut", largeur: 66 },
-  { titre: "Manquant", champ: "manquant_vendeur", type: "texte", largeur: 80 },
+  { titre: "Documents vendeur", champ: "drive_vendeur", type: "statut", options: SUIVI_DOCUMENTS_OPTIONS, largeur: 98 },
+  { titre: "Manquant", champ: "manquant_vendeur", type: "manquant", qui: "vendeur", largeur: 96 },
+  { titre: "Documents acheteur", champ: "drive_acheteur", type: "statut", options: SUIVI_DOCUMENTS_OPTIONS, largeur: 98 },
+  { titre: "Manquant", champ: "manquant_acheteur", type: "manquant", qui: "acheteur", largeur: 96 },
   { titre: "Facture inter", champ: "facture_inter", type: "fait", largeur: 56 },
   { titre: "Facture presta", champ: "facture_presta", type: "fait", largeur: 56 },
   { titre: "Facture com", champ: "facture_com", type: "fait", largeur: 56 },
-  { titre: "CashSentinel", champ: "cashsentinel", type: "statut", largeur: 66 },
   { titre: "Montant total TTC", auto: (l) => fmtEUR(totalTtcLigne(l)), largeur: 78, droite: true, gras: true },
 ];
 
@@ -5070,8 +5607,10 @@ function CelluleSaisie({ valeur, type, onValider }) {
 
   return (
     <input
+      className={type === "nombre" ? "sans-molette" : undefined}
       style={{ ...styleCelluleSaisie, textAlign: type === "nombre" ? "right" : "left" }}
       type={type === "nombre" ? "number" : type === "date" ? "date" : "text"}
+      onWheel={type === "nombre" ? (e) => e.currentTarget.blur() : undefined}
       step={type === "nombre" ? "0.01" : undefined}
       min={type === "nombre" ? "0" : undefined}
       maxLength={type === "texte" ? 200 : undefined}
@@ -5084,16 +5623,107 @@ function CelluleSaisie({ valeur, type, onValider }) {
   );
 }
 
-function CelluleStatut({ valeur, onValider }) {
-  const couleur = valeur === "Oui" ? "var(--positive)" : valeur === "Non" ? "var(--negative)" : "var(--text-muted)";
+function CelluleStatut({ valeur, onValider, options }) {
+  const couleur = valeur === "Complet" ? "var(--positive)" : valeur === "Incomplet" ? "var(--negative)" : "var(--text-muted)";
   return (
     <select
       style={{ ...styleCelluleSaisie, color: couleur, fontWeight: valeur ? 600 : 400, borderColor: valeur ? couleur : "var(--border)", cursor: "pointer" }}
       value={valeur || ""}
       onChange={(e) => onValider(e.target.value)}
     >
-      {SUIVI_STATUTS_OPTIONS.map((o) => <option key={o} value={o}>{o || "—"}</option>)}
+      {options.map((o) => <option key={o} value={o}>{o || "—"}</option>)}
     </select>
+  );
+}
+
+// Pastille affichée devant la voiture quand le commercial a déclaré le dossier « livré ».
+function PuceLivre() {
+  return (
+    <span
+      data-livre="oui"
+      title="Voiture livrée (déclaré par le commercial)"
+      style={{
+        display: "inline-flex", alignItems: "center", gap: 3, padding: "1px 7px 1px 5px", borderRadius: 10, verticalAlign: "middle",
+        background: "var(--positive)", color: "var(--bg)", fontSize: 10.5, fontWeight: 700, letterSpacing: 0.2, fontFamily: "'Inter', sans-serif",
+      }}
+    >
+      <Check size={11} strokeWidth={3} />Livré
+    </span>
+  );
+}
+
+const MANQUANT_MAX = 2000;
+
+// Colonne « Manquant » : la case affiche un aperçu ; un clic ouvre une grande fenêtre pour lire et écrire
+// la liste des documents manquants (un par ligne). « Réduire » (ou Échap, ou un clic à côté) enregistre
+// et referme la fenêtre.
+function CelluleManquant({ valeur, qui, detail, onValider }) {
+  const [ouvert, setOuvert] = useState(false);
+  const [brouillon, setBrouillon] = useState(valeur ?? "");
+  const brouillonRef = useRef(brouillon);
+  brouillonRef.current = brouillon;
+  const valeurRef = useRef(valeur);
+  valeurRef.current = valeur;
+
+  const ouvrir = () => { setBrouillon(valeur ?? ""); setOuvert(true); };
+  const reduire = useCallback(() => {
+    setOuvert(false);
+    const propre = brouillonRef.current.trim();
+    if (propre !== String(valeurRef.current ?? "")) onValider(propre);
+  }, [onValider]);
+
+  useEffect(() => {
+    if (!ouvert) return undefined;
+    const surTouche = (e) => { if (e.key === "Escape") reduire(); };
+    document.addEventListener("keydown", surTouche);
+    return () => document.removeEventListener("keydown", surTouche);
+  }, [ouvert, reduire]);
+
+  const rempli = Boolean(valeur && valeur.trim());
+  const apercu = rempli ? valeur.split("\n").filter((x) => x.trim()).join(" · ") : "";
+  const titre = `Manquant ${qui}`;
+
+  return (
+    <>
+      <button
+        type="button"
+        data-action="ouvrir-manquant"
+        title={rempli ? valeur : `Cliquer pour noter les documents manquants (${qui})`}
+        aria-label={`${titre} : ${rempli ? apercu : "vide"}. Ouvrir`}
+        onClick={ouvrir}
+        style={{ ...styleCelluleSaisie, textAlign: "left", cursor: "pointer", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: rempli ? "var(--text)" : "var(--text-muted)", borderColor: rempli ? "var(--accent)" : "var(--border)" }}
+      >
+        {rempli ? apercu : "+"}
+      </button>
+      {ouvert && (
+        <div className="modale-ouverte" data-modale="manquant" style={{ ...styles.modalFond, whiteSpace: "normal", textAlign: "left", fontWeight: 400 }} onClick={reduire}>
+          <div style={{ ...styles.modalCarte, boxSizing: "border-box", width: "min(720px, 94vw)", margin: "auto" }} onClick={(e) => e.stopPropagation()}>
+            <div style={styles.modalEnTete}>
+              <div>
+                <h3 style={styles.modalTitre}>{titre}</h3>
+                <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 3 }}>{detail}</div>
+              </div>
+              <button type="button" data-action="reduire-manquant" style={styles.boutonSecondaire} onClick={reduire} title="Réduire la fenêtre (enregistre automatiquement)">
+                <Minimize2 size={14} style={{ marginRight: 6, verticalAlign: "-2px" }} />Réduire
+              </button>
+            </div>
+            <textarea
+              autoFocus
+              data-champ="manquant-texte"
+              style={{ ...styles.input, width: "100%", boxSizing: "border-box", minHeight: 320, height: "52vh", resize: "vertical", fontSize: 15, lineHeight: 1.55 }}
+              value={brouillon}
+              maxLength={MANQUANT_MAX}
+              placeholder={"Un document par ligne, par exemple :\nCarte grise\nContrôle technique\nPièce d'identité"}
+              onChange={(e) => setBrouillon(e.target.value)}
+            />
+            <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 6, marginTop: 10, fontSize: 12, color: "var(--text-muted)" }}>
+              <span>Enregistré automatiquement quand tu réduis la fenêtre (touche Échap).</span>
+              <span>{brouillon.length} / {MANQUANT_MAX}</span>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -5123,7 +5753,7 @@ function CelluleFait({ valeur, onValider, titre }) {
 
 const NOMS_MOIS = ["Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre"];
 
-function SuiviVentes({ entreprises, onErreur }) {
+function SuiviVentes({ entreprises, onErreur, signalActualisation }) {
   const aujourdhui = new Date();
   const anneeCourante = aujourdhui.getFullYear();
   const moisCourantNum = aujourdhui.getMonth() + 1;
@@ -5134,6 +5764,8 @@ function SuiviVentes({ entreprises, onErreur }) {
   const [entrepriseFiltre, setEntrepriseFiltre] = useState("toutes");
   const [recherche, setRecherche] = useState("");
   const [replies, setReplies] = useState({}); // commerciaux repliés : { id: true }
+  const sauvegardesEnCours = useRef(0);
+  const versionSauvegardes = useRef(0);
 
   const charger = useCallback(async () => {
     try {
@@ -5143,6 +5775,30 @@ function SuiviVentes({ entreprises, onErreur }) {
     }
   }, [onErreur]);
   useEffect(() => { charger(); }, []);
+
+  // Rafraîchissement silencieux : un « Livré » coché par un commercial apparaît ici sans recharger la page.
+  // On saute le tour pendant une saisie ou un enregistrement, et on jette une réponse devenue périmée.
+  const rafraichirSilencieux = useCallback(async () => {
+    if (document.hidden || sauvegardesEnCours.current > 0 || document.querySelector(".modale-ouverte")) return;
+    const actif = document.activeElement;
+    if (actif && actif.closest && actif.closest('[data-section="suivi-ventes"]') && /^(INPUT|SELECT)$/.test(actif.tagName)) return;
+    const version = versionSauvegardes.current;
+    try {
+      const recu = await api("/api/suivi-ventes");
+      if (version === versionSauvegardes.current && sauvegardesEnCours.current === 0) setDonnees(recu);
+    } catch {
+      /* silencieux : la prochaine actualisation réessaiera */
+    }
+  }, []);
+  useEffect(() => {
+    const minuteur = setInterval(rafraichirSilencieux, 60 * 1000);
+    const auRetour = () => { if (!document.hidden) rafraichirSilencieux(); };
+    document.addEventListener("visibilitychange", auRetour);
+    return () => { clearInterval(minuteur); document.removeEventListener("visibilitychange", auRetour); };
+  }, [rafraichirSilencieux]);
+  useEffect(() => {
+    if (signalActualisation) rafraichirSilencieux();
+  }, [signalActualisation]);
 
   const fusionner = (prec, dossierId, maj) =>
     prec.map((ent) => ({
@@ -5155,6 +5811,8 @@ function SuiviVentes({ entreprises, onErreur }) {
 
   // Affichage immédiat, puis enregistrement ; en cas d'échec on recharge l'état réel du serveur.
   const modifier = async (ligne, champ, valeur) => {
+    sauvegardesEnCours.current += 1;
+    versionSauvegardes.current += 1;
     setDonnees((prec) => fusionner(prec, ligne.dossier_id, { [champ]: valeur }));
     try {
       const maj = await api(`/api/suivi-ventes/${ligne.dossier_id}`, { method: "PUT", body: { [champ]: valeur } });
@@ -5162,6 +5820,9 @@ function SuiviVentes({ entreprises, onErreur }) {
     } catch (e) {
       onErreur(e.message);
       charger();
+    } finally {
+      sauvegardesEnCours.current -= 1;
+      versionSauvegardes.current += 1;
     }
   };
 
@@ -5265,7 +5926,7 @@ function SuiviVentes({ entreprises, onErreur }) {
 
                 {!replie && (
                   <div style={{ ...styles.tableauConteneur, borderRadius: "0 0 10px 10px", borderTop: "none" }}>
-                    <table style={{ ...styles.tableau, minWidth: 1382, tableLayout: "fixed" }}>
+                    <table style={{ ...styles.tableau, minWidth: 1430, tableLayout: "fixed" }}>
                       <colgroup>{SUIVI_COLONNES.map((c, i) => <col key={i} style={{ width: c.largeur }} />)}</colgroup>
                       <thead>
                         <tr>
@@ -5293,9 +5954,16 @@ function SuiviVentes({ entreprises, onErreur }) {
                               ) : (
                                 <td key={i} style={{ ...styles.td, padding: "5px 5px" }}>
                                   {c.type === "statut" ? (
-                                    <CelluleStatut valeur={l[c.champ]} onValider={(v) => modifier(l, c.champ, v)} />
+                                    <CelluleStatut valeur={l[c.champ]} options={c.options} onValider={(v) => modifier(l, c.champ, v)} />
                                   ) : c.type === "fait" ? (
                                     <CelluleFait valeur={l[c.champ]} titre={`${c.titre} fait`} onValider={(v) => modifier(l, c.champ, v)} />
+                                  ) : c.type === "manquant" ? (
+                                    <CelluleManquant
+                                      valeur={l[c.champ]}
+                                      qui={c.qui}
+                                      detail={[l.voiture, l.client, l.plaque].filter(Boolean).join(" · ")}
+                                      onValider={(v) => modifier(l, c.champ, v)}
+                                    />
                                   ) : (
                                     <CelluleSaisie valeur={l[c.champ]} type={c.type} onValider={(v) => modifier(l, c.champ, v)} />
                                   )}

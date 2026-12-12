@@ -99,13 +99,17 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const url = (event.notification.data && event.notification.data.url) || "/";
+  // La notification dit où aller : /?vue=notifications (par défaut) ou /?vue=messagerie&avec=<id>.
+  const params = new URL(url, self.location.origin).searchParams;
+  const vue = params.get("vue") === "messagerie" ? "messagerie" : "notifications";
+  const avec = params.get("avec");
   event.waitUntil(
     (async () => {
       const fenetres = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       for (const fenetre of fenetres) {
         if ("focus" in fenetre) {
           await fenetre.focus();
-          fenetre.postMessage({ type: "ouvrir-vue", vue: "notifications" });
+          fenetre.postMessage({ type: "ouvrir-vue", vue, avec });
           return;
         }
       }

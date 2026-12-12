@@ -151,7 +151,7 @@ CREATE TABLE IF NOT EXISTS suivi_ventes (
     facture_inter TEXT NOT NULL DEFAULT '',
     facture_presta TEXT NOT NULL DEFAULT '',
     facture_com TEXT NOT NULL DEFAULT '',
-    cashsentinel TEXT NOT NULL DEFAULT ''
+    cashsentinel TEXT NOT NULL DEFAULT ''  -- colonne abandonnée (la colonne « CashSentinel » du tableau a été supprimée), inutilisée
 );
 
 CREATE TABLE IF NOT EXISTS retrocommissions (
@@ -277,18 +277,33 @@ CREATE TABLE IF NOT EXISTS push_abonnements (
     dernier_succes TEXT
 );
 
--- Notifications à lire dans l'appli (aujourd'hui : commentaires déposés sur un mandat). Une seule non lue par mandat.
+-- Notifications à lire dans l'appli : commentaires déposés sur un mandat (une seule non lue par mandat), et
+-- état des documents d'un dossier (type 'documents_incomplets' ou 'dossier_valide', une seule non lue par dossier et par type).
 CREATE TABLE IF NOT EXISTS notifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     commercial_id INTEGER NOT NULL,
     mandat_id INTEGER NOT NULL,
     type TEXT NOT NULL DEFAULT 'commentaire',
+    dossier_id INTEGER,
     auteur TEXT NOT NULL,
     vehicule TEXT NOT NULL DEFAULT '',
     texte TEXT NOT NULL DEFAULT '',
     cree_le TEXT NOT NULL,
     lu_le TEXT
 );
+
+-- Messagerie interne : un message d'un compte à un autre, privé entre les deux. lu_le : vide tant que le
+-- destinataire n'a pas ouvert la conversation.
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    expediteur_id INTEGER NOT NULL,
+    destinataire_id INTEGER NOT NULL,
+    texte TEXT NOT NULL,
+    cree_le TEXT NOT NULL,
+    lu_le TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_messages_destinataire ON messages (destinataire_id, lu_le);
+CREATE INDEX IF NOT EXISTS idx_messages_paire ON messages (expediteur_id, destinataire_id, id);
 
 CREATE TABLE IF NOT EXISTS push_envois (
     cle TEXT PRIMARY KEY,
@@ -442,6 +457,20 @@ def migrer_db(db):
             ALTER TABLE utilisateurs_nouveau RENAME TO utilisateurs;
             """
         )
+
+    # Suivi ventes : les colonnes documents acheteur / vendeur passent de Oui / Non à Complet / Incomplet.
+    # Les valeurs déjà saisies sont converties (sans effet une fois la conversion faite).
+    for colonne in ("drive_acheteur", "drive_vendeur"):
+        db.execute(f"UPDATE suivi_ventes SET {colonne} = CASE {colonne} WHEN 'Oui' THEN 'Complet' ELSE 'Incomplet' END WHERE {colonne} IN ('Oui', 'Non')")
+
+    colonnes_notifications = {row["name"] for row in db.execute("PRAGMA table_info(notifications)")}
+    if "dossier_id" not in colonnes_notifications:
+        db.execute("ALTER TABLE notifications ADD COLUMN dossier_id INTEGER")
+
+    # Accès au suivi mandat, réglable compte par compte (1 = oui, par défaut pour tout le monde).
+    colonnes_utilisateurs = {row["name"] for row in db.execute("PRAGMA table_info(utilisateurs)")}
+    if "acces_mandats" not in colonnes_utilisateurs:
+        db.execute("ALTER TABLE utilisateurs ADD COLUMN acces_mandats INTEGER NOT NULL DEFAULT 1")
 
     # Charges fixes : passage d'une liste globale unique à une liste par entreprise et
     # par mois. Les anciennes lignes (sans notion d'entreprise/mois) sont rattachées à
@@ -640,6 +669,25 @@ def current_user():
     return db.execute("SELECT * FROM utilisateurs WHERE id = ?", (uid,)).fetchone()
 
 
+def a_acces_mandats(user):
+    """Vrai sauf si l'admin principal a retiré l'accès au suivi mandat à ce compte."""
+    return user["acces_mandats"] != 0
+
+
+@app.before_request
+def bloquer_suivi_mandat_sans_acces():
+    """Compte sans accès au suivi mandat : aucune donnée de mandat. La liste revient vide (l'appli la
+    charge toujours au démarrage, un refus la déconnecterait) ; toute écriture est refusée."""
+    if not request.path.startswith("/api/mandats"):
+        return None
+    user = current_user()
+    if user is None or a_acces_mandats(user):
+        return None
+    if request.method == "GET":
+        return jsonify([])
+    return jsonify(error="L'accès au suivi mandat a été retiré pour ce compte"), 403
+
+
 def login_required(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
@@ -727,6 +775,7 @@ def user_public(user, db):
             "role": "admin_secondaire",
             "nom": user["nom"] or "Administrateur secondaire",
             "identifiant": user["identifiant"],
+            "acces_mandats": a_acces_mandats(user),
             "kpi_order": kpi_order,
             "kpi_reduits": kpi_reduits,
         }
@@ -1450,7 +1499,7 @@ MOT_DE_PASSE_COMPTE_MIN = 8
 
 
 def admin_secondaire_dict(row):
-    return {"id": row["id"], "identifiant": row["identifiant"], "nom": row["nom"]}
+    return {"id": row["id"], "identifiant": row["identifiant"], "nom": row["nom"], "acces_mandats": a_acces_mandats(row)}
 
 
 @app.get("/api/admins-secondaires")
@@ -1485,6 +1534,22 @@ def create_admin_secondaire():
     return jsonify(admin_secondaire_dict(db.execute("SELECT * FROM utilisateurs WHERE id = ?", (cur.lastrowid,)).fetchone())), 201
 
 
+@app.put("/api/admins-secondaires/<int:utilisateur_id>")
+@admin_complet_requis
+def update_admin_secondaire(utilisateur_id):
+    """Réglage d'un compte admin secondaire : accès (ou non) à la rubrique Suivi mandat et à ses notifications."""
+    db = get_db()
+    row = db.execute("SELECT * FROM utilisateurs WHERE id = ? AND role = 'admin_secondaire'", (utilisateur_id,)).fetchone()
+    if row is None:
+        return jsonify(error="Compte introuvable"), 404
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data.get("acces_mandats"), bool):
+        return jsonify(error="acces_mandats doit valoir vrai ou faux"), 400
+    db.execute("UPDATE utilisateurs SET acces_mandats = ? WHERE id = ?", (1 if data["acces_mandats"] else 0, utilisateur_id))
+    db.commit()
+    return jsonify(admin_secondaire_dict(db.execute("SELECT * FROM utilisateurs WHERE id = ?", (utilisateur_id,)).fetchone()))
+
+
 @app.delete("/api/admins-secondaires/<int:utilisateur_id>")
 @admin_complet_requis
 def delete_admin_secondaire(utilisateur_id):
@@ -1495,6 +1560,7 @@ def delete_admin_secondaire(utilisateur_id):
         return jsonify(error="Compte introuvable"), 404
     db.execute("DELETE FROM reinitialisations_mdp WHERE utilisateur_id = ?", (utilisateur_id,))
     db.execute("DELETE FROM push_abonnements WHERE utilisateur_id = ?", (utilisateur_id,))
+    db.execute("DELETE FROM messages WHERE expediteur_id = ? OR destinataire_id = ?", (utilisateur_id, utilisateur_id))
     db.execute("DELETE FROM utilisateurs WHERE id = ?", (utilisateur_id,))
     db.commit()
     return jsonify(ok=True)
@@ -1506,15 +1572,16 @@ def delete_admin_secondaire(utilisateur_id):
 # un commercial y apparaît tout seul (voiture, plaque, client, frais inter, moyen de paiement, total) ;
 # les autres colonnes (encaissement CashSentinel, drive, factures) sont complétées à la main par l'admin.
 
-SUIVI_CHAMPS_STATUT = ("drive_acheteur", "drive_vendeur", "cashsentinel")  # liste Oui / Non
-SUIVI_STATUTS = ("", "Oui", "Non")
+# Colonnes « Documents acheteur » / « Documents vendeur » (nommées drive_* en base) : liste Complet / Incomplet.
+SUIVI_CHAMPS_DOCUMENTS = ("drive_acheteur", "drive_vendeur")
+SUIVI_DOCUMENTS = ("", "Complet", "Incomplet")
 SUIVI_CHAMPS_FAIT = ("facture_inter", "facture_presta", "facture_com")  # simple case « fait » : "Oui" ou vide
 SUIVI_FAIT = ("", "Oui")
 SUIVI_CHAMPS_TEXTE = ("manquant_acheteur", "manquant_vendeur")
 SUIVI_CHAMPS_DATE = ("date_encaissement", "date_cashsentinel")
 SUIVI_CHAMPS_MONTANT = ("montant_cashsentinel", "frais_cashsentinel")
-SUIVI_TEXTE_MAX = 200
-SUIVI_CHAMPS = SUIVI_CHAMPS_DATE + SUIVI_CHAMPS_MONTANT + SUIVI_CHAMPS_TEXTE + SUIVI_CHAMPS_STATUT + SUIVI_CHAMPS_FAIT
+SUIVI_TEXTE_MAX = 2000  # « Manquant » : liste de documents, plusieurs lignes possibles
+SUIVI_CHAMPS = SUIVI_CHAMPS_DATE + SUIVI_CHAMPS_MONTANT + SUIVI_CHAMPS_TEXTE + SUIVI_CHAMPS_DOCUMENTS + SUIVI_CHAMPS_FAIT
 
 
 def ligne_suivi_dict(d, suivi):
@@ -1526,10 +1593,12 @@ def ligne_suivi_dict(d, suivi):
         "client": d["client"],
         "frais_inter": d["frais_intermediation"],
         "moyen_paiement": d["moyen_paiement"],
+        # « Livré » est déclaré par le commercial sur son dossier : le suivi ne fait que l'afficher.
+        "livre": bool(d["livre"]),
         # Montant total TTC = frais d'intermédiation du dossier + montant CashSentinel saisi (vide = 0).
         "montant_total_ttc": round(d["frais_intermediation"] + ((suivi["montant_cashsentinel"] or 0) if suivi else 0), 2),
         **{c: (suivi[c] if suivi else None) for c in SUIVI_CHAMPS_MONTANT},
-        **{c: (suivi[c] if suivi else "") for c in SUIVI_CHAMPS_DATE + SUIVI_CHAMPS_TEXTE + SUIVI_CHAMPS_STATUT + SUIVI_CHAMPS_FAIT},
+        **{c: (suivi[c] if suivi else "") for c in SUIVI_CHAMPS_DATE + SUIVI_CHAMPS_TEXTE + SUIVI_CHAMPS_DOCUMENTS + SUIVI_CHAMPS_FAIT},
     }
 
 
@@ -1572,9 +1641,9 @@ def update_suivi_vente(dossier_id):
 
     valeurs = {}
     for champ, valeur in data.items():
-        if champ in SUIVI_CHAMPS_STATUT:
-            if valeur not in SUIVI_STATUTS:
-                return jsonify(error="Valeur invalide (Oui, Non ou vide)"), 400
+        if champ in SUIVI_CHAMPS_DOCUMENTS:
+            if valeur not in SUIVI_DOCUMENTS:
+                return jsonify(error="Valeur invalide (Complet, Incomplet ou vide)"), 400
             valeurs[champ] = valeur
         elif champ in SUIVI_CHAMPS_FAIT:
             if valeur not in SUIVI_FAIT:
@@ -1607,11 +1676,20 @@ def update_suivi_vente(dossier_id):
                     return jsonify(error="Montant invalide"), 400
                 valeurs[champ] = montant
 
+    notification = None
     if valeurs:
+        avant = db.execute("SELECT * FROM suivi_ventes WHERE dossier_id = ?", (dossier_id,)).fetchone()
         db.execute("INSERT OR IGNORE INTO suivi_ventes (dossier_id) VALUES (?)", (dossier_id,))
         colonnes = ", ".join(f"{c} = ?" for c in valeurs)
         db.execute(f"UPDATE suivi_ventes SET {colonnes} WHERE dossier_id = ?", (*valeurs.values(), dossier_id))
+        apres = db.execute("SELECT * FROM suivi_ventes WHERE dossier_id = ?", (dossier_id,)).fetchone()
+        try:
+            notification = notifier_documents_dossier(db, dossier, avant, apres)
+        except Exception:  # une notification ratée ne doit jamais empêcher d'enregistrer le suivi
+            app.logger.exception("Échec de la notification d'état des documents")
         db.commit()
+    if notification:
+        envoyer_push_dossier_apres_enregistrement(notification)
     suivi = db.execute("SELECT * FROM suivi_ventes WHERE dossier_id = ?", (dossier_id,)).fetchone()
     return jsonify(ligne_suivi_dict(dossier, suivi))
 
@@ -1929,6 +2007,7 @@ def delete_dossier(dossier_id):
     db.execute("DELETE FROM retrocommissions WHERE dossier_id = ?", (dossier_id,))
     db.execute("DELETE FROM avis_google WHERE dossier_id = ?", (dossier_id,))
     db.execute("DELETE FROM suivi_ventes WHERE dossier_id = ?", (dossier_id,))
+    db.execute("DELETE FROM notifications WHERE dossier_id = ?", (dossier_id,))
     db.execute("DELETE FROM dossiers WHERE id = ?", (dossier_id,))
     db.commit()
     return jsonify(ok=True)
@@ -3607,7 +3686,10 @@ def endpoint_autorise(endpoint):
 
 def mandats_a_rappeler_pour(db, user, aujourd_hui):
     """Mêmes règles que la pastille de l'appli : plus de 7 jours depuis le dernier appel (ou depuis
-    l'entrée en stock). Un commercial voit les siens ; admin, admin secondaire et animateur, tous."""
+    l'entrée en stock). Un commercial voit les siens ; admin, admin secondaire et animateur, tous.
+    Un compte sans accès au suivi mandat n'en reçoit aucun (ni pastille, ni rappel du matin)."""
+    if not a_acces_mandats(user):
+        return []
     if user["role"] == "commercial":
         lignes = db.execute("SELECT * FROM mandats WHERE commercial_id = ?", (user["commercial_id"],)).fetchall()
     else:
@@ -3627,7 +3709,7 @@ def mandats_a_rappeler_pour(db, user, aujourd_hui):
 
 def commentaires_non_lus_pour(db, user):
     """Commentaires non lus à afficher à cet utilisateur : seul un commercial en reçoit (les siens)."""
-    if user["role"] != "commercial":
+    if user["role"] != "commercial" or not a_acces_mandats(user):
         return []
     return db.execute(
         "SELECT * FROM notifications WHERE commercial_id = ? AND lu_le IS NULL ORDER BY cree_le DESC, id DESC",
@@ -3637,7 +3719,7 @@ def commentaires_non_lus_pour(db, user):
 
 def compter_a_traiter(db, user, aujourd_hui):
     """Nombre affiché sur l'icône de l'appli : mandats à rappeler + commentaires non lus."""
-    return len(mandats_a_rappeler_pour(db, user, aujourd_hui)) + len(commentaires_non_lus_pour(db, user))
+    return len(mandats_a_rappeler_pour(db, user, aujourd_hui)) + len(commentaires_non_lus_pour(db, user)) + nb_messages_non_lus(db, user["id"])
 
 
 def pluriel(n, singulier, pluriel_):
@@ -3649,19 +3731,19 @@ def payload_rappels(db, user, aujourd_hui, prefixe=""):
     commentaires = commentaires_non_lus_pour(db, user)
     n, c = len(retards), len(commentaires)
     if n + c == 0:
-        return None
+        return None  # le résumé du matin ne part pas pour de simples messages non lus (ils ont déjà eu leur notification)
     parties = []
     if n:
         parties.append(pluriel(n, "mandat à rappeler", "mandats à rappeler"))
     if c:
-        parties.append(pluriel(c, "commentaire non lu", "commentaires non lus"))
+        parties.append(pluriel(c, "notification non lue", "notifications non lues"))
     noms = [r["nom"] for r in retards[:3]] if n else [x["vehicule"] for x in commentaires[:3]]
     total = n if n else c
     corps = ", ".join(noms) + (f" et {total - 3} autre{'s' if total - 3 > 1 else ''}" if total > 3 else "")
     return {
         "titre": prefixe + " · ".join(parties),
         "corps": corps,
-        "nombre": n + c,
+        "nombre": n + c + nb_messages_non_lus(db, user["id"]),
         "url": "/?vue=notifications",
     }
 
@@ -3750,10 +3832,284 @@ def envoyer_push_commentaire_apres_enregistrement(notification):
         threading.Thread(target=envoyer_push_commentaire, args=(notification,), daemon=True).start()
 
 
+# ---------- Messagerie interne ----------
+#
+# Chaque compte (admin, admin secondaire, commercial, animateur) peut écrire à n'importe quel autre. Les
+# conversations sont privées : un compte ne lit que les messages qu'il a envoyés ou reçus, administrateur
+# compris. Le destinataire reçoit une notification push ; la pastille « non lus » disparaît quand il ouvre la
+# conversation. L'écran se met à jour par interrogation régulière (pas de connexion permanente).
+
+MESSAGE_MAX = 2000
+MESSAGES_MAX_PAR_CHARGEMENT = 200
+NOM_AFFICHE_SQL = "COALESCE(c.nom, NULLIF(TRIM(u.nom), ''), CASE WHEN u.role = 'admin' THEN 'Administrateur' ELSE u.identifiant END)"
+SELECT_CONTACTS = f"""SELECT u.id, u.role, {NOM_AFFICHE_SQL} AS nom, e.nom AS entreprise
+    FROM utilisateurs u
+    LEFT JOIN commerciaux c ON c.id = u.commercial_id
+    LEFT JOIN entreprises e ON e.id = c.entreprise_id"""
+LIBELLES_ROLE = {"admin": "Administrateur", "admin_secondaire": "Administration", "commercial": "Commercial", "animateur": "Animateur"}
+
+
+def nb_messages_non_lus(db, utilisateur_id):
+    return db.execute("SELECT COUNT(*) FROM messages WHERE destinataire_id = ? AND lu_le IS NULL", (utilisateur_id,)).fetchone()[0]
+
+
+def contact_messagerie(db, utilisateur_id):
+    """Un compte actif de la messagerie (None s'il n'existe pas, ou si c'est un commercial désactivé)."""
+    return db.execute(
+        SELECT_CONTACTS + " WHERE u.id = ? AND (u.commercial_id IS NULL OR c.actif = 1)", (utilisateur_id,)
+    ).fetchone()
+
+
+def message_dict(row, moi):
+    return {"id": row["id"], "de_moi": row["expediteur_id"] == moi, "texte": row["texte"], "cree_le": row["cree_le"], "lu": row["lu_le"] is not None}
+
+
+@app.after_request
+def messagerie_jamais_en_cache(reponse):
+    """Les messages ne doivent jamais être gardés en cache (navigateur, proxy) : ni stockés ni rejoués."""
+    if request.path.startswith("/api/messagerie"):
+        reponse.headers["Cache-Control"] = "no-store, private"
+        reponse.headers["Pragma"] = "no-cache"
+    return reponse
+
+
+@app.get("/api/messagerie/non-lus")
+@login_required
+def messagerie_non_lus():
+    return jsonify(total=nb_messages_non_lus(get_db(), g.user["id"]))
+
+
+@app.get("/api/messagerie/contacts")
+@login_required
+def messagerie_contacts():
+    """Tous les autres comptes, avec le dernier message échangé et le nombre de messages non lus."""
+    db = get_db()
+    moi = g.user["id"]
+    contacts = db.execute(
+        SELECT_CONTACTS + " WHERE u.id != ? AND (u.commercial_id IS NULL OR c.actif = 1)", (moi,)
+    ).fetchall()
+    non_lus = {r["expediteur_id"]: r["n"] for r in db.execute(
+        "SELECT expediteur_id, COUNT(*) AS n FROM messages WHERE destinataire_id = ? AND lu_le IS NULL GROUP BY expediteur_id", (moi,))}
+    derniers = {}
+    for r in db.execute(
+        """SELECT m.* FROM messages m WHERE m.id IN (
+               SELECT MAX(id) FROM messages WHERE expediteur_id = ? OR destinataire_id = ?
+               GROUP BY CASE WHEN expediteur_id = ? THEN destinataire_id ELSE expediteur_id END)""", (moi, moi, moi)):
+        derniers[r["destinataire_id"] if r["expediteur_id"] == moi else r["expediteur_id"]] = r
+    resultat = []
+    for c in contacts:
+        dernier = derniers.get(c["id"])
+        resultat.append({
+            "id": c["id"],
+            "nom": c["nom"],
+            "role": LIBELLES_ROLE.get(c["role"], c["role"]),
+            "entreprise": c["entreprise"],
+            "non_lus": non_lus.get(c["id"], 0),
+            "dernier": message_dict(dernier, moi) if dernier else None,
+        })
+    # Conversations récentes d'abord, puis les autres par ordre alphabétique.
+    resultat.sort(key=lambda r: (r["dernier"] is None, -(r["dernier"]["id"] if r["dernier"] else 0), r["nom"].lower()))
+    return jsonify(resultat)
+
+
+@app.get("/api/messagerie/<int:autre_id>")
+@login_required
+def messagerie_conversation(autre_id):
+    """Messages échangés avec un compte : les plus récents au premier chargement, ou seulement ceux qui suivent
+    `apres`. Avec `lire=1`, les messages reçus sont marqués comme lus (la conversation est ouverte à l'écran)."""
+    db = get_db()
+    moi = g.user["id"]
+    if autre_id == moi or contact_messagerie(db, autre_id) is None:
+        return jsonify(error="Destinataire introuvable"), 404
+    try:
+        apres = max(0, int(request.args.get("apres", 0)))
+    except ValueError:
+        apres = 0
+    if request.args.get("lire") == "1":
+        db.execute(
+            "UPDATE messages SET lu_le = ? WHERE destinataire_id = ? AND expediteur_id = ? AND lu_le IS NULL",
+            (maintenant_utc(), moi, autre_id),
+        )
+        db.commit()
+    entre_nous = "((expediteur_id = ? AND destinataire_id = ?) OR (expediteur_id = ? AND destinataire_id = ?))"
+    params = (moi, autre_id, autre_id, moi)
+    if apres:
+        rows = db.execute(f"SELECT * FROM messages WHERE {entre_nous} AND id > ? ORDER BY id LIMIT ?", (*params, apres, MESSAGES_MAX_PAR_CHARGEMENT)).fetchall()
+    else:
+        rows = db.execute(
+            f"SELECT * FROM (SELECT * FROM messages WHERE {entre_nous} ORDER BY id DESC LIMIT ?) ORDER BY id", (*params, MESSAGES_MAX_PAR_CHARGEMENT)
+        ).fetchall()
+    dernier_lu = db.execute(
+        "SELECT COALESCE(MAX(id), 0) FROM messages WHERE expediteur_id = ? AND destinataire_id = ? AND lu_le IS NOT NULL", (moi, autre_id)
+    ).fetchone()[0]
+    return jsonify(messages=[message_dict(r, moi) for r in rows], dernier_lu_id=dernier_lu, non_lus_total=nb_messages_non_lus(db, moi))
+
+
+@app.post("/api/messagerie/<int:autre_id>")
+@login_required
+def messagerie_envoyer(autre_id):
+    db = get_db()
+    moi = g.user["id"]
+    destinataire = contact_messagerie(db, autre_id)
+    if autre_id == moi or destinataire is None:
+        return jsonify(error="Destinataire introuvable"), 404
+    texte = (request.get_json(silent=True) or {}).get("texte")
+    if not isinstance(texte, str) or not texte.strip():
+        return jsonify(error="Le message est vide"), 400
+    texte = texte.strip()
+    if len(texte) > MESSAGE_MAX:
+        return jsonify(error=f"Message trop long ({MESSAGE_MAX} caractères maximum)"), 400
+    cur = db.execute(
+        "INSERT INTO messages (expediteur_id, destinataire_id, texte, cree_le) VALUES (?, ?, ?, ?)", (moi, autre_id, texte, maintenant_utc())
+    )
+    db.commit()
+    row = db.execute("SELECT * FROM messages WHERE id = ?", (cur.lastrowid,)).fetchone()
+    expediteur = contact_messagerie(db, moi)
+    envoyer_push_message_apres_enregistrement(autre_id, moi, expediteur["nom"] if expediteur else "Message", texte)
+    return jsonify(message_dict(row, moi)), 201
+
+
+def envoyer_push_message(destinataire_id, expediteur_id, nom_expediteur, texte):
+    """Push au destinataire. Connexion propre : prévu pour tourner en arrière-plan sans ralentir l'envoi."""
+    if webpush is None:
+        return 0
+    db = sqlite3.connect(DB_PATH, timeout=30)
+    db.row_factory = sqlite3.Row
+    try:
+        user = db.execute("SELECT * FROM utilisateurs WHERE id = ?", (destinataire_id,)).fetchone()
+        if user is None:
+            return 0
+        payload = {
+            "titre": nom_expediteur,
+            "corps": extrait(texte, 140),
+            "nombre": compter_a_traiter(db, user, date_du_jour_paris()),
+            "url": f"/?vue=messagerie&avec={expediteur_id}",
+            "tag": f"message-{expediteur_id}",  # les messages d'une même personne se remplacent à l'écran
+        }
+        return envoyer_a_utilisateur(db, destinataire_id, payload)
+    except Exception:
+        app.logger.exception("Échec de l'envoi de la notification de message")
+        return 0
+    finally:
+        db.close()
+
+
+def envoyer_push_message_apres_enregistrement(destinataire_id, expediteur_id, nom_expediteur, texte):
+    if app.config.get("PUSH_SYNCHRONE"):  # tests
+        envoyer_push_message(destinataire_id, expediteur_id, nom_expediteur, texte)
+    else:
+        threading.Thread(target=envoyer_push_message, args=(destinataire_id, expediteur_id, nom_expediteur, texte), daemon=True).start()
+
+
+# ---------- État des documents d'un dossier : notification au commercial ----------
+#
+# Quand, dans le Suivi ventes, un admin déclare « Incomplet » les documents du vendeur et/ou de l'acheteur avec
+# la liste de ce qui manque, le commercial du dossier reçoit « Dossier incomplet : il manque … ». Quand les
+# documents vendeur ET acheteur sont tous deux « Complet », il reçoit « Dossier validé ». Chaque notification
+# laisse une trace non lue dans la rubrique Notifications et part en push sur ses appareils.
+
+TYPE_DOCS_INCOMPLETS = "documents_incomplets"
+TYPE_DOSSIER_VALIDE = "dossier_valide"
+TITRES_NOTIFICATION_DOSSIER = {TYPE_DOCS_INCOMPLETS: "Dossier incomplet", TYPE_DOSSIER_VALIDE: "Dossier validé"}
+SUIVI_COTES_DOCUMENTS = (("vendeur", "drive_vendeur", "manquant_vendeur"), ("acheteur", "drive_acheteur", "manquant_acheteur"))
+
+
+def manquants_signales(suivi):
+    """{côté: [documents manquants]} pour chaque côté déclaré « Incomplet » avec au moins un manquant écrit."""
+    resultat = {}
+    if suivi is None:
+        return resultat
+    for cote, drive, manquant in SUIVI_COTES_DOCUMENTS:
+        lignes = [ligne.strip() for ligne in (suivi[manquant] or "").splitlines() if ligne.strip()]
+        if suivi[drive] == "Incomplet" and lignes:
+            resultat[cote] = lignes
+    return resultat
+
+
+def dossier_valide(suivi):
+    return suivi is not None and all(suivi[drive] == "Complet" for _, drive, _ in SUIVI_COTES_DOCUMENTS)
+
+
+def libelle_dossier(dossier):
+    return " · ".join(x for x in (dossier["voiture"], dossier["client"]) if x)
+
+
+def texte_documents_incomplets(manquants):
+    return "\n".join(f"Documents {cote} incomplets. Il manque : {', '.join(lignes)}" for cote, lignes in manquants.items())
+
+
+def notifier_documents_dossier(db, dossier, avant, apres):
+    """Crée la trace de notification si l'état des documents vient de changer dans le sens d'un signalement.
+    Renvoie les informations à pousser sur le téléphone du commercial (après commit), ou None."""
+    manquants_apres = manquants_signales(apres)
+    manquants_avant = manquants_signales(avant)
+    if manquants_apres and any(manquants_avant.get(cote) != lignes for cote, lignes in manquants_apres.items()):
+        type_, texte = TYPE_DOCS_INCOMPLETS, texte_documents_incomplets(manquants_apres)
+    elif dossier_valide(apres) and not dossier_valide(avant):
+        type_, texte = TYPE_DOSSIER_VALIDE, "Documents vendeur et acheteur complets : le dossier est validé."
+    else:
+        return None
+    # Une notification devenue fausse (ancien « incomplet » quand le dossier est validé, et inversement) disparaît.
+    contraire = TYPE_DOSSIER_VALIDE if type_ == TYPE_DOCS_INCOMPLETS else TYPE_DOCS_INCOMPLETS
+    db.execute("DELETE FROM notifications WHERE dossier_id = ? AND type = ? AND lu_le IS NULL", (dossier["id"], contraire))
+    auteur = g.user["nom"] or g.user["identifiant"]
+    vehicule = libelle_dossier(dossier)
+    maintenant = maintenant_utc()
+    existante = db.execute(
+        "SELECT id FROM notifications WHERE dossier_id = ? AND type = ? AND lu_le IS NULL", (dossier["id"], type_)
+    ).fetchone()
+    if existante:
+        db.execute(
+            "UPDATE notifications SET commercial_id = ?, auteur = ?, vehicule = ?, texte = ?, cree_le = ? WHERE id = ?",
+            (dossier["commercial_id"], auteur, vehicule, texte, maintenant, existante["id"]),
+        )
+    else:
+        db.execute(
+            """INSERT INTO notifications (commercial_id, mandat_id, dossier_id, type, auteur, vehicule, texte, cree_le)
+               VALUES (?, 0, ?, ?, ?, ?, ?, ?)""",
+            (dossier["commercial_id"], dossier["id"], type_, auteur, vehicule, texte, maintenant),
+        )
+    return {"commercial_id": dossier["commercial_id"], "dossier_id": dossier["id"], "type": type_, "vehicule": vehicule, "texte": texte}
+
+
+def envoyer_push_dossier(notification):
+    """Push aux appareils du commercial. Connexion propre : prévu pour tourner en arrière-plan."""
+    if webpush is None:
+        return 0
+    db = sqlite3.connect(DB_PATH, timeout=30)
+    db.row_factory = sqlite3.Row
+    try:
+        envoyes = 0
+        aujourd_hui = date_du_jour_paris()
+        for user in db.execute("SELECT * FROM utilisateurs WHERE role = 'commercial' AND commercial_id = ?", (notification["commercial_id"],)).fetchall():
+            payload = {
+                "titre": TITRES_NOTIFICATION_DOSSIER[notification["type"]],
+                "corps": f"{notification['vehicule']} : {extrait(notification['texte'], 160)}",
+                "nombre": compter_a_traiter(db, user, aujourd_hui),
+                "url": "/?vue=notifications&onglet=vente",
+                "tag": f"dossier-{notification['dossier_id']}-{notification['type']}",  # une mise à jour remplace l'ancienne
+            }
+            envoyes += envoyer_a_utilisateur(db, user["id"], payload)
+        return envoyes
+    except Exception:
+        app.logger.exception("Échec de l'envoi de la notification de dossier")
+        return 0
+    finally:
+        db.close()
+
+
+def envoyer_push_dossier_apres_enregistrement(notification):
+    if app.config.get("PUSH_SYNCHRONE"):  # tests
+        envoyer_push_dossier(notification)
+    else:
+        threading.Thread(target=envoyer_push_dossier, args=(notification,), daemon=True).start()
+
+
 def notification_dict(row):
     return {
         "id": row["id"],
         "mandat_id": row["mandat_id"],
+        "dossier_id": row["dossier_id"],
         "type": row["type"],
         "auteur": row["auteur"],
         "vehicule": row["vehicule"],
@@ -3786,7 +4142,13 @@ def notifications_toutes_lues():
     if g.user["role"] != "commercial":
         return jsonify(ok=True)
     db = get_db()
-    db.execute("UPDATE notifications SET lu_le = ? WHERE commercial_id = ? AND lu_le IS NULL", (maintenant_utc(), g.user["commercial_id"]))
+    categorie = (request.get_json(silent=True) or {}).get("categorie")  # "mandat", "vente", ou tout
+    filtre = ""
+    if categorie == "vente":
+        filtre = f" AND type IN ('{TYPE_DOCS_INCOMPLETS}', '{TYPE_DOSSIER_VALIDE}')"
+    elif categorie == "mandat":
+        filtre = f" AND type NOT IN ('{TYPE_DOCS_INCOMPLETS}', '{TYPE_DOSSIER_VALIDE}')"
+    db.execute("UPDATE notifications SET lu_le = ? WHERE commercial_id = ? AND lu_le IS NULL" + filtre, (maintenant_utc(), g.user["commercial_id"]))
     db.commit()
     return jsonify(ok=True)
 

@@ -684,10 +684,10 @@ export default function App() {
     };
   }, [utilisateur?.id]);
 
-  // Un compte sans accès au suivi mandat qui arriverait sur ces rubriques (notification ancienne, lien)
-  // retombe sur le tableau de bord. À placer avant les « return » ci-dessous (ordre des hooks).
+  // Un compte sans accès au suivi mandat qui arriverait sur cette rubrique (lien, ancienne notification)
+  // retombe sur le tableau de bord. Les Notifications restent ouvertes (onglet Suivi vente seulement). À placer avant les « return » ci-dessous (ordre des hooks).
   useEffect(() => {
-    if (utilisateur && !aAccesMandats && (vue === "notifications" || vue === "mandats")) setVue("tableau");
+    if (utilisateur && !aAccesMandats && vue === "mandats") setVue("tableau");
   }, [utilisateur, aAccesMandats, vue]);
 
   if (chargement) {
@@ -819,7 +819,7 @@ export default function App() {
   // Rubriques du menu latéral, dans l'ordre d'affichage (les entrées réservées sont masquées).
   const entreesMenu = [
     { id: "tableau", libelle: "Tableau de bord", icone: LayoutDashboard },
-    aAccesMandats && { id: "notifications", libelle: "Notifications", icone: Bell, badge: nbNotifications },
+    { id: "notifications", libelle: "Notifications", icone: Bell, badge: nbNotifications },
     { id: "messagerie", libelle: "Messagerie", icone: MessageSquare, badge: nbMessages, badgeLibelle: "non lus" },
     { id: "dossiers", libelle: "Dossiers", icone: FolderOpen },
     estAdmin && { id: "suivi", libelle: "Suivi ventes", icone: FileSpreadsheet },
@@ -1109,8 +1109,9 @@ export default function App() {
           />
         )}
 
-        {vue === "notifications" && aAccesMandats && (
+        {vue === "notifications" && (
           <Notifications
+            accesMandats={aAccesMandats}
             mandats={mandats}
             entreprises={entreprises}
             commerciaux={commerciaux}
@@ -3979,7 +3980,7 @@ function ComptesAdminSecondaire() {
                       role="switch"
                       aria-checked={c.acces_mandats}
                       aria-label={`Accès de ${c.nom} au suivi mandat`}
-                      title={c.acces_mandats ? "Accès au suivi mandat et à ses notifications — cliquer pour retirer" : "Accès retiré — cliquer pour rendre"}
+                      title={c.acces_mandats ? "Accès au suivi mandat, à ses notifications et à ses rappels — cliquer pour retirer" : "Accès retiré — cliquer pour rendre"}
                       onClick={() => basculerAccesMandats(c)}
                       style={{
                         ...styles.puceFiltre, padding: "5px 12px", fontSize: 12.5, cursor: "pointer", fontWeight: 600,
@@ -4898,7 +4899,7 @@ function ilYa(iso) {
   return new Date(`${iso.replace(" ", "T")}Z`).toLocaleDateString("fr-FR");
 }
 
-function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutModifier, onRafraichir, onErreur, onVoirMandat, onVoirDossier, commentaires, onCommentairesChange }) {
+function Notifications({ accesMandats = true, mandats, entreprises, commerciaux, peutToutVoir, peutModifier, onRafraichir, onErreur, onVoirMandat, onVoirDossier, commentaires, onCommentairesChange }) {
   const [entrepriseFiltre, setEntrepriseFiltre] = useState("toutes");
   const [commercialFiltre, setCommercialFiltre] = useState("tous");
   const [enCours, setEnCours] = useState(null);
@@ -4910,6 +4911,7 @@ function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutMo
   const notifsMandat = commentaires.filter((n) => !estSuiviVente(n));
   const [onglet, setOnglet] = useState(() => {
     const voulu = new URLSearchParams(window.location.search).get("onglet");
+    if (!accesMandats) return "vente"; // sans accès au suivi mandat : seul l'onglet Suivi vente existe
     if (voulu === "vente" || voulu === "mandat") return voulu;
     return notifsMandat.length === 0 && notifsVente.length > 0 ? "vente" : "mandat";
   });
@@ -4967,9 +4969,9 @@ function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutMo
 
       <div role="tablist" aria-label="Catégories de notifications" style={{ display: "flex", gap: 8, marginBottom: 20, flexWrap: "wrap" }}>
         {[
-          { id: "mandat", libelle: "Suivi mandat", nombre: notifsMandat.length + aRappeler.length },
+          accesMandats && { id: "mandat", libelle: "Suivi mandat", nombre: notifsMandat.length + aRappeler.length },
           { id: "vente", libelle: "Suivi vente", nombre: notifsVente.length },
-        ].map((o) => {
+        ].filter(Boolean).map((o) => {
           const actif = onglet === o.id;
           return (
             <button
@@ -5058,7 +5060,7 @@ function Notifications({ mandats, entreprises, commerciaux, peutToutVoir, peutMo
         </div>
       )}
 
-      {onglet === "mandat" && (
+      {onglet === "mandat" && accesMandats && (
         <>
         {peutToutVoir && entreprises.length > 1 && (
           <FiltreEntreprises

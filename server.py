@@ -285,12 +285,38 @@ CREATE TABLE IF NOT EXISTS notifications (
     mandat_id INTEGER NOT NULL,
     type TEXT NOT NULL DEFAULT 'commentaire',
     dossier_id INTEGER,
+    auteur_id INTEGER,
     auteur TEXT NOT NULL,
     vehicule TEXT NOT NULL DEFAULT '',
     texte TEXT NOT NULL DEFAULT '',
     cree_le TEXT NOT NULL,
     lu_le TEXT
 );
+
+-- Retours d'un commercial sur un « Dossier incomplet » (traité, ou commentaire) : une notification pour le
+-- compte admin qui a signalé le manque. destinataire_id = utilisateurs.id.
+CREATE TABLE IF NOT EXISTS retours_suivi (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    destinataire_id INTEGER NOT NULL,
+    dossier_id INTEGER NOT NULL,
+    type TEXT NOT NULL,
+    auteur TEXT NOT NULL,
+    vehicule TEXT NOT NULL DEFAULT '',
+    texte TEXT NOT NULL DEFAULT '',
+    cree_le TEXT NOT NULL,
+    lu_le TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_retours_destinataire ON retours_suivi(destinataire_id, lu_le);
+
+-- Historique des commentaires d'un commercial sur un dossier, affiché dans la colonne « Commentaire » du Suivi ventes.
+CREATE TABLE IF NOT EXISTS suivi_commentaires (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dossier_id INTEGER NOT NULL,
+    auteur TEXT NOT NULL,
+    texte TEXT NOT NULL,
+    cree_le TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_suivi_commentaires_dossier ON suivi_commentaires(dossier_id);
 
 -- Messagerie interne : un message d'un compte à un autre, privé entre les deux. lu_le : vide tant que le
 -- destinataire n'a pas ouvert la conversation.
@@ -466,6 +492,8 @@ def migrer_db(db):
     colonnes_notifications = {row["name"] for row in db.execute("PRAGMA table_info(notifications)")}
     if "dossier_id" not in colonnes_notifications:
         db.execute("ALTER TABLE notifications ADD COLUMN dossier_id INTEGER")
+    if "auteur_id" not in colonnes_notifications:
+        db.execute("ALTER TABLE notifications ADD COLUMN auteur_id INTEGER")
 
     # Accès au suivi mandat, réglable compte par compte (1 = oui, par défaut pour tout le monde).
     colonnes_utilisateurs = {row["name"] for row in db.execute("PRAGMA table_info(utilisateurs)")}
@@ -1579,6 +1607,7 @@ def delete_admin_secondaire(utilisateur_id):
     db.execute("DELETE FROM reinitialisations_mdp WHERE utilisateur_id = ?", (utilisateur_id,))
     db.execute("DELETE FROM push_abonnements WHERE utilisateur_id = ?", (utilisateur_id,))
     db.execute("DELETE FROM messages WHERE expediteur_id = ? OR destinataire_id = ?", (utilisateur_id, utilisateur_id))
+    db.execute("DELETE FROM retours_suivi WHERE destinataire_id = ?", (utilisateur_id,))
     db.execute("DELETE FROM utilisateurs WHERE id = ?", (utilisateur_id,))
     db.commit()
     return jsonify(ok=True)
@@ -1602,9 +1631,10 @@ SUIVI_TEXTE_MAX = 2000  # « Manquant » : liste de documents, plusieurs lignes 
 SUIVI_CHAMPS = SUIVI_CHAMPS_DATE + SUIVI_CHAMPS_MONTANT + SUIVI_CHAMPS_TEXTE + SUIVI_CHAMPS_DOCUMENTS + SUIVI_CHAMPS_FAIT
 
 
-def ligne_suivi_dict(d, suivi):
+def ligne_suivi_dict(d, suivi, nb_commentaires=0):
     return {
         "dossier_id": d["id"],
+        "nb_commentaires": nb_commentaires,
         "date_dossier": d["date"],
         "voiture": d["voiture"],
         "plaque": d["plaque"] or "",
@@ -1625,6 +1655,7 @@ def ligne_suivi_dict(d, suivi):
 def get_suivi_ventes():
     db = get_db()
     suivis = {r["dossier_id"]: r for r in db.execute("SELECT * FROM suivi_ventes").fetchall()}
+    nb_commentaires = {r["dossier_id"]: r["n"] for r in db.execute("SELECT dossier_id, COUNT(*) AS n FROM suivi_commentaires GROUP BY dossier_id").fetchall()}
     dossiers = {}
     for d in db.execute("SELECT * FROM dossiers ORDER BY date ASC, id ASC").fetchall():
         dossiers.setdefault(d["commercial_id"], []).append(d)
@@ -1639,7 +1670,7 @@ def get_suivi_ventes():
                 "id": com["id"],
                 "nom": com["nom"],
                 "actif": bool(com["actif"]),
-                "lignes": [ligne_suivi_dict(d, suivis.get(d["id"])) for d in lignes],
+                "lignes": [ligne_suivi_dict(d, suivis.get(d["id"]), nb_commentaires.get(d["id"], 0)) for d in lignes],
             })
         resultat.append({"id": ent["id"], "nom": ent["nom"], "couleur": ent["couleur"], "commerciaux": commerciaux})
     return jsonify(resultat)
@@ -1709,7 +1740,18 @@ def update_suivi_vente(dossier_id):
     if notification:
         envoyer_push_dossier_apres_enregistrement(notification)
     suivi = db.execute("SELECT * FROM suivi_ventes WHERE dossier_id = ?", (dossier_id,)).fetchone()
-    return jsonify(ligne_suivi_dict(dossier, suivi))
+    nb = db.execute("SELECT COUNT(*) FROM suivi_commentaires WHERE dossier_id = ?", (dossier_id,)).fetchone()[0]
+    return jsonify(ligne_suivi_dict(dossier, suivi, nb))
+
+
+@app.get("/api/suivi-ventes/<int:dossier_id>/commentaires")
+@admin_required
+def get_commentaires_suivi(dossier_id):
+    """Commentaires laissés par le commercial sur ce dossier, du plus ancien au plus récent."""
+    lignes = get_db().execute(
+        "SELECT id, auteur, texte, cree_le FROM suivi_commentaires WHERE dossier_id = ? ORDER BY cree_le ASC, id ASC", (dossier_id,)
+    ).fetchall()
+    return jsonify([{"id": r["id"], "auteur": r["auteur"], "texte": r["texte"], "cree_le": r["cree_le"]} for r in lignes])
 
 
 # ---------- Routes: dossiers ----------
@@ -2026,6 +2068,8 @@ def delete_dossier(dossier_id):
     db.execute("DELETE FROM avis_google WHERE dossier_id = ?", (dossier_id,))
     db.execute("DELETE FROM suivi_ventes WHERE dossier_id = ?", (dossier_id,))
     db.execute("DELETE FROM notifications WHERE dossier_id = ?", (dossier_id,))
+    db.execute("DELETE FROM retours_suivi WHERE dossier_id = ?", (dossier_id,))
+    db.execute("DELETE FROM suivi_commentaires WHERE dossier_id = ?", (dossier_id,))
     db.execute("DELETE FROM dossiers WHERE id = ?", (dossier_id,))
     db.commit()
     return jsonify(ok=True)
@@ -3726,7 +3770,14 @@ def mandats_a_rappeler_pour(db, user, aujourd_hui):
 
 
 def commentaires_non_lus_pour(db, user):
-    """Commentaires non lus à afficher à cet utilisateur : seul un commercial en reçoit (les siens)."""
+    """Notifications non lues à afficher à cet utilisateur : un commercial reçoit les siennes ; un compte admin
+    reçoit les retours des commerciaux sur ses « Dossier incomplet » (indépendamment de l'accès au suivi mandat)."""
+    if est_type_admin(user):
+        return db.execute(
+            """SELECT id, 0 AS mandat_id, dossier_id, type, auteur, vehicule, texte, cree_le FROM retours_suivi
+               WHERE destinataire_id = ? AND lu_le IS NULL ORDER BY cree_le DESC, id DESC""",
+            (user["id"],),
+        ).fetchall()
     if user["role"] != "commercial" or not a_acces_mandats(user):
         return []
     return db.execute(
@@ -4078,14 +4129,14 @@ def notifier_documents_dossier(db, dossier, avant, apres):
     ).fetchone()
     if existante:
         db.execute(
-            "UPDATE notifications SET commercial_id = ?, auteur = ?, vehicule = ?, texte = ?, cree_le = ? WHERE id = ?",
-            (dossier["commercial_id"], auteur, vehicule, texte, maintenant, existante["id"]),
+            "UPDATE notifications SET commercial_id = ?, auteur_id = ?, auteur = ?, vehicule = ?, texte = ?, cree_le = ? WHERE id = ?",
+            (dossier["commercial_id"], g.user["id"], auteur, vehicule, texte, maintenant, existante["id"]),
         )
     else:
         db.execute(
-            """INSERT INTO notifications (commercial_id, mandat_id, dossier_id, type, auteur, vehicule, texte, cree_le)
-               VALUES (?, 0, ?, ?, ?, ?, ?, ?)""",
-            (dossier["commercial_id"], dossier["id"], type_, auteur, vehicule, texte, maintenant),
+            """INSERT INTO notifications (commercial_id, mandat_id, dossier_id, type, auteur_id, auteur, vehicule, texte, cree_le)
+               VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?)""",
+            (dossier["commercial_id"], dossier["id"], type_, g.user["id"], auteur, vehicule, texte, maintenant),
         )
     return {"commercial_id": dossier["commercial_id"], "dossier_id": dossier["id"], "type": type_, "vehicule": vehicule, "texte": texte}
 
@@ -4146,6 +4197,15 @@ def list_notifications():
 @ecriture_requise
 def notification_lue(notification_id):
     db = get_db()
+    if est_type_admin(g.user):
+        cur = db.execute(
+            "UPDATE retours_suivi SET lu_le = ? WHERE id = ? AND destinataire_id = ? AND lu_le IS NULL",
+            (maintenant_utc(), notification_id, g.user["id"]),
+        )
+        if cur.rowcount == 0 and db.execute("SELECT 1 FROM retours_suivi WHERE id = ? AND destinataire_id = ?", (notification_id, g.user["id"])).fetchone() is None:
+            return jsonify(error="Notification introuvable"), 404
+        db.commit()
+        return jsonify(ok=True)
     row = db.execute("SELECT * FROM notifications WHERE id = ?", (notification_id,)).fetchone()
     if row is None or g.user["role"] != "commercial" or row["commercial_id"] != g.user["commercial_id"]:
         return jsonify(error="Notification introuvable"), 404
@@ -4157,18 +4217,152 @@ def notification_lue(notification_id):
 @app.post("/api/notifications/tout-lire")
 @ecriture_requise
 def notifications_toutes_lues():
-    if g.user["role"] != "commercial":
-        return jsonify(ok=True)
     db = get_db()
     categorie = (request.get_json(silent=True) or {}).get("categorie")  # "mandat", "vente", ou tout
-    filtre = ""
+    if est_type_admin(g.user):  # les notifications d'un compte admin sont toutes de la catégorie « suivi vente »
+        if categorie != "mandat":
+            db.execute("UPDATE retours_suivi SET lu_le = ? WHERE destinataire_id = ? AND lu_le IS NULL", (maintenant_utc(), g.user["id"]))
+            db.commit()
+        return jsonify(ok=True)
+    if g.user["role"] != "commercial":
+        return jsonify(ok=True)
+    # « Dossier incomplet » demande un choix (Traité ou Commentaire) : « Tout marquer comme lu » n'y touche pas.
+    filtre = f" AND type != '{TYPE_DOCS_INCOMPLETS}'"
     if categorie == "vente":
-        filtre = f" AND type IN ('{TYPE_DOCS_INCOMPLETS}', '{TYPE_DOSSIER_VALIDE}')"
+        filtre = f" AND type = '{TYPE_DOSSIER_VALIDE}'"
     elif categorie == "mandat":
         filtre = f" AND type NOT IN ('{TYPE_DOCS_INCOMPLETS}', '{TYPE_DOSSIER_VALIDE}')"
     db.execute("UPDATE notifications SET lu_le = ? WHERE commercial_id = ? AND lu_le IS NULL" + filtre, (maintenant_utc(), g.user["commercial_id"]))
     db.commit()
     return jsonify(ok=True)
+
+
+# ---------- Retour du commercial sur un « Dossier incomplet » : « Traité » ou commentaire ----------
+#
+# Sur une notification « Dossier incomplet », le commercial choisit « Traité » (la notification se ferme et le
+# compte admin qui avait signalé le manque est prévenu) ou « Commentaire » (le texte est envoyé à ce compte admin et
+# gardé dans la colonne « Commentaire » du Suivi ventes ; la notification reste ouverte tant qu'il n'a pas cliqué
+# sur « Traité »). Si l'auteur du signalement n'est plus connu, tous les comptes admin sont prévenus.
+
+TYPE_RETOUR_TRAITE = "retour_traite"
+TYPE_RETOUR_COMMENTAIRE = "retour_commentaire"
+TITRES_RETOUR = {TYPE_RETOUR_TRAITE: "Dossier traité", TYPE_RETOUR_COMMENTAIRE: "Nouveau commentaire"}
+
+
+def notification_incomplete_du_commercial(db, notification_id):
+    """La notification « Dossier incomplet » non lue de ce commercial, ou None."""
+    if g.user["role"] != "commercial":
+        return None
+    return db.execute(
+        "SELECT * FROM notifications WHERE id = ? AND commercial_id = ? AND type = ? AND lu_le IS NULL",
+        (notification_id, g.user["commercial_id"], TYPE_DOCS_INCOMPLETS),
+    ).fetchone()
+
+
+def destinataires_du_retour(db, notification):
+    if notification["auteur_id"]:
+        row = db.execute(
+            "SELECT id FROM utilisateurs WHERE id = ? AND role IN ('admin', 'admin_secondaire')", (notification["auteur_id"],)
+        ).fetchone()
+        if row:
+            return [row["id"]]
+    return [r["id"] for r in db.execute("SELECT id FROM utilisateurs WHERE role IN ('admin', 'admin_secondaire')").fetchall()]
+
+
+def nom_du_commercial_connecte(db):
+    com = db.execute("SELECT nom FROM commerciaux WHERE id = ?", (g.user["commercial_id"],)).fetchone()
+    return (com["nom"] if com else None) or g.user["nom"] or g.user["identifiant"]
+
+
+def creer_retours(db, notification, type_, texte):
+    """Une ligne non lue par compte admin prévenu. Renvoie de quoi pousser les notifications (après commit)."""
+    auteur = nom_du_commercial_connecte(db)
+    maintenant = maintenant_utc()
+    envois = []
+    for destinataire_id in destinataires_du_retour(db, notification):
+        cur = db.execute(
+            """INSERT INTO retours_suivi (destinataire_id, dossier_id, type, auteur, vehicule, texte, cree_le)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (destinataire_id, notification["dossier_id"], type_, auteur, notification["vehicule"], texte, maintenant),
+        )
+        envois.append({"destinataire_id": destinataire_id, "retour_id": cur.lastrowid, "type": type_, "auteur": auteur, "vehicule": notification["vehicule"], "texte": texte})
+    return envois
+
+
+def envoyer_push_retours(envois):
+    """Push aux appareils des comptes admin prévenus. Connexion propre : prévu pour tourner en arrière-plan."""
+    if webpush is None or not envois:
+        return 0
+    db = sqlite3.connect(DB_PATH, timeout=30)
+    db.row_factory = sqlite3.Row
+    try:
+        total = 0
+        aujourd_hui = date_du_jour_paris()
+        for e in envois:
+            user = db.execute("SELECT * FROM utilisateurs WHERE id = ?", (e["destinataire_id"],)).fetchone()
+            if user is None:
+                continue
+            if e["type"] == TYPE_RETOUR_TRAITE:
+                titre, corps = TITRES_RETOUR[e["type"]], f"{e['vehicule']} : {e['auteur']} a traité les documents manquants."
+            else:
+                titre, corps = f"Commentaire de {e['auteur']}", f"{e['vehicule']} : {extrait(e['texte'], 160)}"
+            total += envoyer_a_utilisateur(db, user["id"], {
+                "titre": titre,
+                "corps": corps,
+                "nombre": compter_a_traiter(db, user, aujourd_hui),
+                "url": "/?vue=notifications&onglet=vente",
+                "tag": f"retour-{e['retour_id']}",
+            })
+        return total
+    except Exception:
+        app.logger.exception("Échec de l'envoi de la notification de retour sur un dossier")
+        return 0
+    finally:
+        db.close()
+
+
+def envoyer_push_retours_apres_enregistrement(envois):
+    if app.config.get("PUSH_SYNCHRONE"):  # tests
+        envoyer_push_retours(envois)
+    else:
+        threading.Thread(target=envoyer_push_retours, args=(envois,), daemon=True).start()
+
+
+@app.post("/api/notifications/<int:notification_id>/traiter")
+@ecriture_requise
+def notification_traitee(notification_id):
+    db = get_db()
+    notification = notification_incomplete_du_commercial(db, notification_id)
+    if notification is None:
+        return jsonify(error="Notification introuvable ou déjà traitée"), 404
+    db.execute("UPDATE notifications SET lu_le = ? WHERE id = ?", (maintenant_utc(), notification_id))
+    envois = creer_retours(db, notification, TYPE_RETOUR_TRAITE, "")
+    db.commit()
+    envoyer_push_retours_apres_enregistrement(envois)
+    return jsonify(ok=True)
+
+
+@app.post("/api/notifications/<int:notification_id>/commenter")
+@ecriture_requise
+def notification_commentee(notification_id):
+    db = get_db()
+    notification = notification_incomplete_du_commercial(db, notification_id)
+    if notification is None:
+        return jsonify(error="Notification introuvable ou déjà traitée"), 404
+    texte = str((request.get_json(silent=True) or {}).get("texte") or "").strip()
+    if not texte:
+        return jsonify(error="Écris ton commentaire avant d'envoyer"), 400
+    if len(texte) > SUIVI_TEXTE_MAX:
+        return jsonify(error=f"Le commentaire ne peut pas dépasser {SUIVI_TEXTE_MAX} caractères"), 400
+    auteur = nom_du_commercial_connecte(db)
+    db.execute(
+        "INSERT INTO suivi_commentaires (dossier_id, auteur, texte, cree_le) VALUES (?, ?, ?, ?)",
+        (notification["dossier_id"], auteur, texte, maintenant_utc()),
+    )
+    envois = creer_retours(db, notification, TYPE_RETOUR_COMMENTAIRE, texte)
+    db.commit()
+    envoyer_push_retours_apres_enregistrement(envois)
+    return jsonify(ok=True), 201
 
 
 def envoyer_notification(abonnement, payload):

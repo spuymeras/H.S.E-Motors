@@ -1125,6 +1125,7 @@ export default function App() {
             onErreur={setErreur}
             onVoirMandat={() => choisirVue("mandats")}
             onVoirDossier={() => choisirVue("dossiers")}
+            onVoirSuivi={() => choisirVue("suivi")}
             commentaires={notifications}
             onCommentairesChange={chargerNotifications}
           />
@@ -1564,7 +1565,7 @@ function MenuLateral({ entrees, vue, onChoisir, ouvert, onFermer, utilisateur, o
             {erreurNom && <div role="alert" style={{ color: "var(--negative)", fontSize: 12, marginTop: 4 }}>{erreurNom}</div>}
           </div>
         ) : (
-          <div className="menu-utilisateur-nom" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <div className="menu-utilisateur-nom">
             <span>{utilisateur.nom}</span>
             {peutRenommer && (
               <button
@@ -1573,7 +1574,7 @@ function MenuLateral({ entrees, vue, onChoisir, ouvert, onFermer, utilisateur, o
                 aria-label="Modifier mon nom"
                 title="Modifier mon nom"
                 onClick={() => { setNomSaisi(utilisateur.nom || ""); setErreurNom(""); setEdition(true); }}
-                style={{ background: "none", border: "none", padding: 2, cursor: "pointer", color: "var(--text-muted)", display: "inline-flex" }}
+                style={{ background: "none", border: "none", padding: 2, marginLeft: 6, cursor: "pointer", color: "var(--text-muted)", display: "inline-flex", verticalAlign: "middle" }}
               >
                 <Pencil size={13} />
               </button>
@@ -4955,14 +4956,17 @@ function ilYa(iso) {
   return new Date(`${iso.replace(" ", "T")}Z`).toLocaleDateString("fr-FR");
 }
 
-function Notifications({ accesMandats = true, mandats, entreprises, commerciaux, peutToutVoir, peutModifier, onRafraichir, onErreur, onVoirMandat, onVoirDossier, commentaires, onCommentairesChange }) {
+function Notifications({ accesMandats = true, mandats, entreprises, commerciaux, peutToutVoir, peutModifier, onRafraichir, onErreur, onVoirMandat, onVoirDossier, onVoirSuivi, commentaires, onCommentairesChange }) {
   const [entrepriseFiltre, setEntrepriseFiltre] = useState("toutes");
   const [commercialFiltre, setCommercialFiltre] = useState("tous");
   const [enCours, setEnCours] = useState(null);
+  const [commentaireDe, setCommentaireDe] = useState(null); // notification « Dossier incomplet » sur laquelle on écrit
+  const [commentaireTexte, setCommentaireTexte] = useState("");
+  const [commentairesEnvoyes, setCommentairesEnvoyes] = useState([]); // ids : pour afficher « Commentaire envoyé »
 
   // Deux catégories : « Suivi mandat » (commentaires sur un mandat + mandats à rappeler) et « Suivi vente »
   // (documents d'un dossier incomplets ou validés). On ouvre sur celle qui contient du nouveau.
-  const estSuiviVente = (n) => n.type === "documents_incomplets" || n.type === "dossier_valide";
+  const estSuiviVente = (n) => ["documents_incomplets", "dossier_valide", "retour_traite", "retour_commentaire"].includes(n.type);
   const notifsVente = commentaires.filter(estSuiviVente);
   const notifsMandat = commentaires.filter((n) => !estSuiviVente(n));
   const [onglet, setOnglet] = useState(() => {
@@ -5006,6 +5010,42 @@ function Notifications({ accesMandats = true, mandats, entreprises, commerciaux,
       setEnCours(null);
     }
   };
+
+  const traiter = async (n) => {
+    setEnCours(`c${n.id}`);
+    try {
+      await api(`/api/notifications/${n.id}/traiter`, { method: "POST" });
+      await onCommentairesChange();
+    } catch (e) {
+      onErreur(e.message);
+    } finally {
+      setEnCours(null);
+    }
+  };
+
+  const ouvrirCommentaire = (n) => { setCommentaireTexte(""); setCommentaireDe(n); };
+  const fermerCommentaire = () => { if (enCours !== "commentaire") setCommentaireDe(null); };
+  const envoyerCommentaire = async () => {
+    const texte = commentaireTexte.trim();
+    if (!texte || !commentaireDe) return;
+    setEnCours("commentaire");
+    try {
+      await api(`/api/notifications/${commentaireDe.id}/commenter`, { method: "POST", body: { texte } });
+      setCommentairesEnvoyes((l) => [...l, commentaireDe.id]);
+      setCommentaireDe(null);
+      await onCommentairesChange();
+    } catch (e) {
+      onErreur(e.message);
+    } finally {
+      setEnCours(null);
+    }
+  };
+  useEffect(() => {
+    if (!commentaireDe) return undefined;
+    const surTouche = (e) => { if (e.key === "Escape") fermerCommentaire(); };
+    document.addEventListener("keydown", surTouche);
+    return () => document.removeEventListener("keydown", surTouche);
+  });
 
   const relancer = async (m) => {
     setEnCours(m.id);
@@ -5059,16 +5099,18 @@ function Notifications({ accesMandats = true, mandats, entreprises, commerciaux,
             <h2 style={styles.sectionTitre}>
               Notifications non lues <span style={{ color: "var(--accent)" }}>({liste.length})</span>
             </h2>
-            {liste.length > 1 && peutModifier && (
+            {liste.filter((n) => n.type !== "documents_incomplets").length > 1 && peutModifier && (
               <button type="button" style={styles.boutonSecondaire} disabled={enCours === "tout"} onClick={toutMarquerLu}>Tout marquer comme lu</button>
             )}
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {liste.map((n) => {
-              const estDossier = estSuiviVente(n);
-              const teinte = n.type === "documents_incomplets" ? "var(--negative)" : n.type === "dossier_valide" ? "var(--positive)" : "var(--accent)";
-              const titre = n.type === "documents_incomplets" ? "Dossier incomplet" : n.type === "dossier_valide" ? "Dossier validé" : `Commentaire de ${n.auteur}`;
-              const Icone = n.type === "documents_incomplets" ? FileText : n.type === "dossier_valide" ? Check : MessageSquare;
+              const estDossier = n.type === "documents_incomplets" || n.type === "dossier_valide"; // signalé par l'admin
+              const estRetour = n.type === "retour_traite" || n.type === "retour_commentaire"; // réponse du commercial
+              const teinte = n.type === "documents_incomplets" ? "var(--negative)" : n.type === "dossier_valide" || n.type === "retour_traite" ? "var(--positive)" : "var(--accent)";
+              const titre = n.type === "documents_incomplets" ? "Dossier incomplet" : n.type === "dossier_valide" ? "Dossier validé" : n.type === "retour_traite" ? "Dossier traité" : `Commentaire de ${n.auteur}`;
+              const Icone = n.type === "documents_incomplets" ? FileText : n.type === "dossier_valide" || n.type === "retour_traite" ? Check : MessageSquare;
+              const aTraiter = n.type === "documents_incomplets" && peutModifier;
               return (
               <div
                 key={n.id}
@@ -5088,19 +5130,37 @@ function Notifications({ accesMandats = true, mandats, entreprises, commerciaux,
                   <span style={{ color: "var(--text-muted)", fontSize: 12.5, whiteSpace: "nowrap" }}>{ilYa(n.cree_le)}</span>
                 </div>
                 <div style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 3 }}>{n.vehicule}</div>
-                <div style={{ fontSize: 14, marginTop: 8, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{n.texte}</div>
-                <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
-                  {peutModifier && (
-                    <button type="button" data-action="marquer-lu" style={styles.boutonAjout} disabled={enCours === `c${n.id}`} onClick={() => marquerLu(n)}>
-                      <Check size={15} strokeWidth={2.5} /> {enCours === `c${n.id}` ? "Enregistrement…" : "Marquer comme lu"}
-                    </button>
-                  )}
-                  {estDossier ? (
-                    <button type="button" style={styles.boutonSecondaire} onClick={() => onVoirDossier(n)}>Voir le dossier</button>
-                  ) : (
-                    <button type="button" style={styles.boutonSecondaire} onClick={() => onVoirMandat(n)}>Voir le mandat</button>
-                  )}
+                <div style={{ fontSize: 14, marginTop: 8, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                  {n.type === "retour_traite" ? `${n.auteur} a traité les documents manquants.` : n.texte}
                 </div>
+                {aTraiter ? (
+                  <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap", alignItems: "center" }}>
+                    <button type="button" data-action="traiter" style={styles.boutonAjout} disabled={enCours === `c${n.id}`} onClick={() => traiter(n)}>
+                      <Check size={15} strokeWidth={2.5} /> {enCours === `c${n.id}` ? "Enregistrement…" : "Traité"}
+                    </button>
+                    <button type="button" data-action="commenter" style={styles.boutonSecondaire} onClick={() => ouvrirCommentaire(n)}>
+                      <MessageSquare size={14} style={{ marginRight: 6, verticalAlign: "-2px" }} />Commentaire
+                    </button>
+                    {commentairesEnvoyes.includes(n.id) && (
+                      <span data-statut="commentaire-envoye" style={{ fontSize: 12.5, color: "var(--positive)" }}>Commentaire envoyé</span>
+                    )}
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+                    {peutModifier && (
+                      <button type="button" data-action="marquer-lu" style={styles.boutonAjout} disabled={enCours === `c${n.id}`} onClick={() => marquerLu(n)}>
+                        <Check size={15} strokeWidth={2.5} /> {enCours === `c${n.id}` ? "Enregistrement…" : "Marquer comme lu"}
+                      </button>
+                    )}
+                    {estRetour ? (
+                      <button type="button" data-action="voir-suivi" style={styles.boutonSecondaire} onClick={() => onVoirSuivi(n)}>Voir dans le suivi ventes</button>
+                    ) : estDossier ? (
+                      <button type="button" style={styles.boutonSecondaire} onClick={() => onVoirDossier(n)}>Voir le dossier</button>
+                    ) : (
+                      <button type="button" style={styles.boutonSecondaire} onClick={() => onVoirMandat(n)}>Voir le mandat</button>
+                    )}
+                  </div>
+                )}
               </div>
               );
             })}
@@ -5108,10 +5168,43 @@ function Notifications({ accesMandats = true, mandats, entreprises, commerciaux,
         </div>
       )}
 
+      {commentaireDe && (
+        <div className="modale-ouverte" data-modale="commentaire" style={{ ...styles.modalFond, whiteSpace: "normal", textAlign: "left", fontWeight: 400 }} onClick={fermerCommentaire}>
+          <div style={{ ...styles.modalCarte, boxSizing: "border-box", width: "min(620px, 94vw)", margin: "auto" }} onClick={(e) => e.stopPropagation()}>
+            <div style={styles.modalEnTete}>
+              <div>
+                <h3 style={styles.modalTitre}>Commentaire</h3>
+                <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 3 }}>{commentaireDe.vehicule}</div>
+              </div>
+              <button type="button" style={styles.boutonSecondaire} onClick={fermerCommentaire} aria-label="Fermer"><X size={14} /></button>
+            </div>
+            <div style={{ fontSize: 13, color: "var(--text-muted)", whiteSpace: "pre-wrap", overflowWrap: "anywhere", marginBottom: 10 }}>{commentaireDe.texte}</div>
+            <textarea
+              autoFocus
+              data-champ="commentaire-texte"
+              style={{ ...styles.input, width: "100%", boxSizing: "border-box", minHeight: 160, resize: "vertical", fontSize: 15, lineHeight: 1.5 }}
+              value={commentaireTexte}
+              maxLength={2000}
+              placeholder="Écris ton commentaire (il sera envoyé à la personne qui a signalé le manque)…"
+              onChange={(e) => setCommentaireTexte(e.target.value)}
+            />
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginTop: 10 }}>
+              <span style={{ fontSize: 12, color: "var(--text-muted)" }}>{commentaireTexte.length} / 2000</span>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button type="button" style={styles.boutonSecondaire} onClick={fermerCommentaire}>Annuler</button>
+                <button type="button" data-action="envoyer-commentaire" style={styles.boutonAjout} disabled={!commentaireTexte.trim() || enCours === "commentaire"} onClick={envoyerCommentaire}>
+                  <Send size={14} style={{ marginRight: 6 }} />{enCours === "commentaire" ? "Envoi…" : "Envoyer"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {onglet === "vente" && liste.length === 0 && (
         <div style={styles.videEtat} data-section="vente-vide">
           {peutToutVoir
-            ? "Ici arrivent les notifications « Dossier incomplet » et « Dossier validé ». Elles sont envoyées au commercial du dossier quand les documents sont renseignés dans le Suivi ventes."
+            ? "Ici arrivent les réponses des commerciaux à tes « Dossier incomplet » : « Traité » ou un commentaire."
             : "Aucune notification de suivi vente non lue. Tu seras prévenu ici quand les documents d'un de tes dossiers seront validés ou incomplets."}
         </div>
       )}
@@ -5254,7 +5347,7 @@ function Avatar({ nom, taille = 38 }) {
 // capture faite avec les boutons du téléphone : on réduit donc au maximum ce qui est possible. Le contenu est
 // masqué dès que l'appli passe en arrière-plan ou perd le focus (sélecteur d'applications, outil de capture
 // ouvert), pendant qu'on appuie sur Cmd/Windows + Maj (Cmd+Maj+3/4/5, Windows+Maj+S), après « Impr écran » et
-// à l'impression. Un filigrane au nom de la personne rend toute capture identifiable.
+// à l'impression.
 function useMasqueCapture() {
   const [masque, setMasque] = useState(false);
   useEffect(() => {
@@ -5306,17 +5399,8 @@ function useMasqueCapture() {
   return masque;
 }
 
-// Filigrane : le nom de la personne répété en diagonale, très discret mais présent sur toute capture.
-function imageFiligrane(nom) {
-  const echappe = String(nom).replace(/[<>&"']/g, "");
-  const date = new Date().toLocaleDateString("fr-FR");
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="170"><text x="150" y="85" text-anchor="middle" transform="rotate(-24 150 85)" font-family="Inter, Arial, sans-serif" font-size="15" font-weight="600" fill="rgba(128,128,128,0.2)">${echappe} · ${date}</text></svg>`;
-  return `url("data:image/svg+xml;utf8,${encodeURIComponent(svg)}")`;
-}
-
 function Messagerie({ utilisateur, onErreur, onNonLus, avecDemande }) {
   const masque = useMasqueCapture();
-  const filigrane = React.useMemo(() => imageFiligrane(utilisateur.nom || utilisateur.identifiant || ""), [utilisateur.nom, utilisateur.identifiant]);
   // Ni copier, ni couper, ni menu contextuel, ni glisser-déposer sur les messages (la zone de saisie reste libre).
   const bloquer = (e) => { if (!(e.target.closest && e.target.closest("textarea, input"))) e.preventDefault(); };
   const [contacts, setContacts] = useState(null);
@@ -5432,9 +5516,6 @@ function Messagerie({ utilisateur, onErreur, onNonLus, avecDemande }) {
       <div style={{ display: "flex", gap: 16, height: "100%", visibility: masque ? "hidden" : "visible" }}>
         {large ? <>{liste}{conversation}</> : contact ? conversation : liste}
       </div>
-      {!masque && (
-        <div aria-hidden="true" data-filigrane="oui" style={{ position: "absolute", inset: 0, pointerEvents: "none", zIndex: 5, backgroundImage: filigrane, backgroundRepeat: "repeat" }} />
-      )}
       {masque && (
         <div data-section="messagerie-masquee" style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 10, textAlign: "center", padding: 24, background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, color: "var(--text-muted)" }}>
           <ShieldCheck size={34} color="var(--accent)" />
@@ -5637,6 +5718,7 @@ const SUIVI_COLONNES = [
   { titre: "Manquant", champ: "manquant_vendeur", type: "manquant", qui: "vendeur", largeur: 96 },
   { titre: "Documents acheteur", champ: "drive_acheteur", type: "statut", options: SUIVI_DOCUMENTS_OPTIONS, largeur: 98 },
   { titre: "Manquant", champ: "manquant_acheteur", type: "manquant", qui: "acheteur", largeur: 96 },
+  { titre: "Commentaire", type: "commentaire", largeur: 84 },
   { titre: "Facture inter", champ: "facture_inter", type: "fait", largeur: 56 },
   { titre: "Facture presta", champ: "facture_presta", type: "fait", largeur: 56 },
   { titre: "Facture com", champ: "facture_com", type: "fait", largeur: 56 },
@@ -5778,6 +5860,84 @@ function CelluleManquant({ valeur, qui, detail, onValider }) {
               <span>Enregistré automatiquement quand tu réduis la fenêtre (touche Échap).</span>
               <span>{brouillon.length} / {MANQUANT_MAX}</span>
             </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+// Colonne « Commentaire » : le commercial répond à un « Dossier incomplet » par un commentaire ; la case affiche
+// leur nombre et un clic ouvre la fenêtre qui les liste (lecture seule).
+function CelluleCommentaires({ ligne, onErreur }) {
+  const [ouvert, setOuvert] = useState(false);
+  const [liste, setListe] = useState(null);
+  const nb = ligne.nb_commentaires || 0;
+
+  const ouvrir = async () => {
+    setListe(null);
+    setOuvert(true);
+    try {
+      setListe(await api(`/api/suivi-ventes/${ligne.dossier_id}/commentaires`));
+    } catch (e) {
+      setOuvert(false);
+      onErreur(e.message);
+    }
+  };
+  useEffect(() => {
+    if (!ouvert) return undefined;
+    const surTouche = (e) => { if (e.key === "Escape") setOuvert(false); };
+    document.addEventListener("keydown", surTouche);
+    return () => document.removeEventListener("keydown", surTouche);
+  }, [ouvert]);
+
+  const quand = (iso) => new Date(`${iso.replace(" ", "T")}Z`).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  const detail = [ligne.voiture, ligne.client, ligne.plaque].filter(Boolean).join(" · ");
+
+  return (
+    <>
+      <button
+        type="button"
+        data-action="ouvrir-commentaires"
+        disabled={nb === 0}
+        title={nb === 0 ? "Aucun commentaire du commercial" : `${nb} commentaire${nb > 1 ? "s" : ""} du commercial — cliquer pour lire`}
+        aria-label={nb === 0 ? "Commentaire : aucun" : `Commentaire : ${nb}. Ouvrir`}
+        onClick={ouvrir}
+        style={{
+          ...styleCelluleSaisie, display: "flex", alignItems: "center", justifyContent: "center", gap: 5, cursor: nb === 0 ? "default" : "pointer",
+          color: nb === 0 ? "var(--text-muted)" : "var(--text)", borderColor: nb === 0 ? "var(--border)" : "var(--accent)",
+          background: nb === 0 ? "var(--bg)" : "color-mix(in srgb, var(--accent) 12%, var(--bg))", fontWeight: 600,
+        }}
+      >
+        {nb === 0 ? "—" : <><MessageSquare size={13} />{nb}</>}
+      </button>
+      {ouvert && (
+        <div className="modale-ouverte" data-modale="commentaires" style={{ ...styles.modalFond, whiteSpace: "normal", textAlign: "left", fontWeight: 400 }} onClick={() => setOuvert(false)}>
+          <div style={{ ...styles.modalCarte, boxSizing: "border-box", width: "min(620px, 94vw)", margin: "auto" }} onClick={(e) => e.stopPropagation()}>
+            <div style={styles.modalEnTete}>
+              <div>
+                <h3 style={styles.modalTitre}>Commentaires du commercial</h3>
+                <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 3 }}>{detail}</div>
+              </div>
+              <button type="button" data-action="fermer-commentaires" style={styles.boutonSecondaire} onClick={() => setOuvert(false)} aria-label="Fermer"><X size={14} /></button>
+            </div>
+            {liste === null ? (
+              <div style={styles.videEtat}>Chargement…</div>
+            ) : liste.length === 0 ? (
+              <div style={styles.videEtat}>Aucun commentaire.</div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 10, maxHeight: "60vh", overflowY: "auto" }}>
+                {liste.map((c) => (
+                  <div key={c.id} data-commentaire-suivi-id={c.id} style={{ border: "1px solid var(--border)", borderLeft: "4px solid var(--accent)", borderRadius: 10, padding: "10px 12px", background: "var(--bg)" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 12.5, color: "var(--text-muted)", marginBottom: 4 }}>
+                      <strong style={{ color: "var(--text)" }}>{c.auteur}</strong>
+                      <span>{quand(c.cree_le)}</span>
+                    </div>
+                    <div style={{ fontSize: 14, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{c.texte}</div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -6015,6 +6175,8 @@ function SuiviVentes({ entreprises, onErreur, signalActualisation }) {
                                     <CelluleStatut valeur={l[c.champ]} options={c.options} onValider={(v) => modifier(l, c.champ, v)} />
                                   ) : c.type === "fait" ? (
                                     <CelluleFait valeur={l[c.champ]} titre={`${c.titre} fait`} onValider={(v) => modifier(l, c.champ, v)} />
+                                  ) : c.type === "commentaire" ? (
+                                    <CelluleCommentaires ligne={l} onErreur={onErreur} />
                                   ) : c.type === "manquant" ? (
                                     <CelluleManquant
                                       valeur={l[c.champ]}
@@ -7267,7 +7429,7 @@ const styles = {
     background: "transparent", border: "1px solid var(--border)", borderRadius: 6, padding: 6, color: "var(--text-muted)",
     cursor: "pointer", display: "inline-flex", marginRight: 6,
   },
-  modalFond: { position: "fixed", inset: 0, background: "#00000099", display: "flex", alignItems: "flex-start", justifyContent: "center", zIndex: 10, overflowY: "auto", padding: "24px 0" },
+  modalFond: { position: "fixed", inset: 0, background: "#00000099", display: "flex", alignItems: "flex-start", justifyContent: "center", zIndex: 40, overflowY: "auto", padding: "24px 0" },
   modalCarte: { background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, padding: 26, width: 360 },
   modalEnTete: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 },
   modalTitre: { fontFamily: "'Space Grotesk', sans-serif", fontSize: 16, margin: 0 },

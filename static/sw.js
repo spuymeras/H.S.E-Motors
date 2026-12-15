@@ -99,9 +99,10 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const url = (event.notification.data && event.notification.data.url) || "/";
-  // La notification dit où aller : /?vue=notifications (par défaut) ou /?vue=messagerie&avec=<id>.
+  // La notification dit où aller : /?vue=notifications (par défaut), /?vue=messagerie&avec=<id> ou /?vue=assistant.
   const params = new URL(url, self.location.origin).searchParams;
-  const vue = params.get("vue") === "messagerie" ? "messagerie" : "notifications";
+  const vueDemandee = params.get("vue");
+  const vue = vueDemandee === "messagerie" || vueDemandee === "assistant" ? vueDemandee : "notifications";
   const avec = params.get("avec");
   event.waitUntil(
     (async () => {

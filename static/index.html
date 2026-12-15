@@ -243,7 +243,7 @@
 <script type="text/babel" data-type="module" data-presets="react">
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { Car, TrendingUp, Users, LogOut, Plus, X, Pencil, Trash2, ShieldCheck, Search, RefreshCw, Target, Building2, Minimize2, Maximize2, Star, FileSpreadsheet, FileUp, Receipt, Wallet, PiggyBank, FastForward, Sun, Moon, Camera, Check, FileText, Download, Share2, ClipboardCheck, ExternalLink, LayoutDashboard, FolderOpen, FileSignature, Menu, Bell, UserSearch, MessageSquare, Send, ArrowLeft } from "lucide-react";
+import { Car, TrendingUp, Users, LogOut, Plus, X, Pencil, Trash2, ShieldCheck, Search, RefreshCw, Target, Building2, Minimize2, Maximize2, Star, FileSpreadsheet, FileUp, Receipt, Wallet, PiggyBank, FastForward, Sun, Moon, Camera, Check, FileText, Download, Share2, ClipboardCheck, ExternalLink, LayoutDashboard, FolderOpen, FileSignature, Menu, Bell, UserSearch, MessageSquare, Send, ArrowLeft, Sparkles, CalendarDays, Mail } from "lucide-react";
 
 // ---------- API ----------
 
@@ -377,6 +377,7 @@ export default function App() {
     if (params.has("google")) return "equipe";
     if (params.get("vue") === "notifications") return "notifications"; // clic sur une notification push
     if (params.get("vue") === "messagerie") return "messagerie";
+    if (params.get("vue") === "assistant") return "assistant"; // retour de Google ou notification du récap (admin principal)
     return "tableau";
   });
   const [modalDossier, setModalDossier] = useState(null); // null | {} | dossier existant
@@ -620,7 +621,7 @@ export default function App() {
   useEffect(() => {
     if (!("serviceWorker" in navigator)) return undefined;
     const surMessage = (e) => {
-      if (e.data && e.data.type === "ouvrir-vue" && (e.data.vue === "notifications" || e.data.vue === "messagerie")) {
+      if (e.data && e.data.type === "ouvrir-vue" && (e.data.vue === "notifications" || e.data.vue === "messagerie" || e.data.vue === "assistant")) {
         setVue(e.data.vue);
         if (e.data.vue === "messagerie" && e.data.avec) setAvecDemande({ id: Number(e.data.avec), n: Date.now() });
         setMenuOuvert(false);
@@ -688,7 +689,7 @@ export default function App() {
   // retombe sur le tableau de bord. Les Notifications restent ouvertes (onglet Suivi vente seulement). À placer avant les « return » ci-dessous (ordre des hooks).
   useEffect(() => {
     if (utilisateur && !aAccesMandats && vue === "mandats") setVue("tableau");
-    if (utilisateur && utilisateur.role !== "admin" && vue === "securite") setVue("tableau");
+    if (utilisateur && utilisateur.role !== "admin" && (vue === "securite" || vue === "assistant")) setVue("tableau");
   }, [utilisateur, aAccesMandats, vue]);
 
   if (chargement) {
@@ -820,6 +821,7 @@ export default function App() {
   // Rubriques du menu latéral, dans l'ordre d'affichage (les entrées réservées sont masquées).
   const entreesMenu = [
     { id: "tableau", libelle: "Tableau de bord", icone: LayoutDashboard },
+    estAdminPrincipal && { id: "assistant", libelle: "Assistant", icone: Sparkles },
     { id: "notifications", libelle: "Notifications", icone: Bell, badge: nbNotifications },
     { id: "messagerie", libelle: "Messagerie", icone: MessageSquare, badge: nbMessages, badgeLibelle: "non lus" },
     { id: "dossiers", libelle: "Dossiers", icone: FolderOpen },
@@ -1159,6 +1161,8 @@ export default function App() {
             }}
           />
         )}
+
+        {vue === "assistant" && estAdminPrincipal && <Assistant onErreur={setErreur} />}
 
         {vue === "securite" && estAdminPrincipal && <Securite onErreur={setErreur} />}
 
@@ -4132,6 +4136,187 @@ function ModalAdminSecondaire({ onFermer, onValider }) {
           Créer le compte
         </button>
       </div>
+    </div>
+  );
+}
+
+// ---------- Assistant du matin : agenda du jour et mails reçus depuis 19 h la veille ----------
+
+const titreAssistant = { fontFamily: "'Space Grotesk', sans-serif", fontSize: 15, fontWeight: 600, margin: "18px 0 12px" };
+const heureFr = (iso) => (iso ? new Date(iso).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) : "");
+const pastilleAssistant = (couleur) => ({
+  display: "inline-block", fontSize: 11, fontWeight: 600, padding: "1px 7px", borderRadius: 999, marginLeft: 6,
+  border: `1px solid ${couleur}`, color: couleur, whiteSpace: "nowrap",
+});
+
+function Assistant({ onErreur }) {
+  const [etat, setEtat] = useState(null);
+  const [enCours, setEnCours] = useState(false);
+  const [retour, setRetour] = useState(() => {
+    const p = new URLSearchParams(window.location.search);
+    return p.get("assistant") ? { statut: p.get("assistant"), detail: p.get("detail") || "" } : null;
+  });
+
+  const charger = () => api("/api/assistant").then(setEtat).catch((e) => onErreur(e.message));
+  useEffect(() => {
+    charger();
+    if (retour) window.history.replaceState({}, "", "/"); // le message ne doit pas revenir au prochain rechargement
+  }, []);
+
+  const actualiser = async () => {
+    setEnCours(true);
+    try {
+      await api("/api/assistant/actualiser", { method: "POST" });
+      await charger();
+    } catch (e) {
+      onErreur(e.message);
+      await charger();
+    } finally {
+      setEnCours(false);
+    }
+  };
+
+  const deconnecter = async () => {
+    if (!confirm("Déconnecter votre compte Google ? L'autorisation sera retirée chez Google et les récaps déjà préparés seront effacés.")) return;
+    try {
+      await api("/api/assistant/connexion", { method: "DELETE" });
+      await charger();
+    } catch (e) {
+      onErreur(e.message);
+    }
+  };
+
+  const jourBrut = new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+  const jourLong = jourBrut.charAt(0).toUpperCase() + jourBrut.slice(1);
+  if (!etat) return <div style={styles.videEtat}>Chargement…</div>;
+  const recap = etat.recap;
+  const mails = recap?.mails;
+  const agenda = recap?.agenda;
+
+  return (
+    <div data-vue="assistant">
+      <div style={styles.sectionHeader}>
+        <h2 style={styles.sectionTitre}>Assistant · {jourLong}</h2>
+        {etat.connexion && (
+          <div style={{ display: "flex", gap: 8 }}>
+            <button style={styles.boutonAjout} data-action="actualiser-recap" disabled={enCours} onClick={actualiser}>
+              <RefreshCw size={15} strokeWidth={2.5} style={enCours ? styles.iconeRotation : undefined} /> {enCours ? "Mise à jour…" : "Actualiser"}
+            </button>
+            <button style={styles.boutonSecondaire} data-action="deconnecter-google" onClick={deconnecter}>Déconnecter</button>
+          </div>
+        )}
+      </div>
+
+      {retour && (
+        <div data-retour-google={retour.statut} style={{ ...carteSecurite, borderColor: retour.statut === "ok" ? "var(--positive)" : "var(--negative)", color: retour.statut === "ok" ? "var(--positive)" : "var(--negative)" }}>
+          {retour.statut === "ok" ? "Compte Google connecté. Cliquez sur Actualiser pour voir votre premier récap." : retour.detail || "La connexion a échoué."}
+        </div>
+      )}
+
+      {!etat.configure ? (
+        <div data-etat-assistant="non-configure" style={carteSecurite}>
+          <div style={{ fontWeight: 600, marginBottom: 6 }}>La connexion Google n'est pas encore configurée sur le serveur</div>
+          <div style={{ fontSize: 13, color: "var(--text-muted)", lineHeight: 1.6 }}>
+            Il faut créer un accès Google (Google Cloud : activer l'API Gmail et l'API Google Agenda, puis créer un identifiant OAuth de type « Application Web »),
+            et saisir son identifiant et son secret dans les variables <code>GOOGLE_CLIENT_ID</code> et <code>GOOGLE_CLIENT_SECRET</code> du serveur.
+            Adresse de retour à déclarer chez Google : <code data-adresse-retour>{etat.adresse_retour}</code>
+          </div>
+        </div>
+      ) : !etat.connexion ? (
+        <div data-etat-assistant="a-connecter" style={carteSecurite}>
+          <div style={{ fontWeight: 600, marginBottom: 6 }}>Recevez chaque jour à {etat.heure_recap}h00 votre agenda et vos mails de la nuit</div>
+          <div style={{ fontSize: 13, color: "var(--text-muted)", lineHeight: 1.6, marginBottom: 14 }}>
+            L'assistant lit votre agenda Google et les mails reçus depuis 19h la veille, en lecture seule : il ne peut rien envoyer, modifier ni supprimer.
+            Seuls les expéditeurs, objets et début de message sont gardés, pendant 7 jours. Vous pouvez déconnecter votre compte à tout moment.
+          </div>
+          <a href="/api/assistant/connecter" data-action="connecter-google" style={{ ...styles.boutonAjout, display: "inline-flex", textDecoration: "none" }}>
+            <CalendarDays size={16} strokeWidth={2.5} /> Connecter mon compte Google
+          </a>
+        </div>
+      ) : (
+        <>
+          <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginBottom: 14 }}>
+            Compte connecté : <strong style={{ color: "var(--text)" }}>{etat.connexion.email}</strong>
+            {recap && <> · récap préparé à {heureFr(recap.genere_le)}</>}
+          </div>
+          {(etat.connexion.derniere_erreur || etat.erreur) && !recap && (
+            <div data-erreur-assistant style={{ ...carteSecurite, borderColor: "var(--negative)", color: "var(--negative)" }}>
+              {etat.connexion.derniere_erreur || etat.erreur}
+            </div>
+          )}
+          {!recap && !(etat.connexion.derniere_erreur || etat.erreur) && (
+            <div data-etat-assistant="en-attente" style={styles.videEtat}>
+              Votre récap sera prêt à {etat.heure_recap}h00. Pour le voir tout de suite, cliquez sur Actualiser.
+            </div>
+          )}
+
+          {recap && (
+            <>
+              <h3 style={titreAssistant}>Agenda du jour</h3>
+              {recap.erreurs?.agenda ? (
+                <div style={{ ...carteSecurite, color: "var(--negative)", borderColor: "var(--negative)" }}>Agenda indisponible : {recap.erreurs.agenda}</div>
+              ) : agenda.length === 0 ? (
+                <div data-bloc-agenda style={{ ...carteSecurite, color: "var(--text-muted)" }}>Rien à l'agenda aujourd'hui.</div>
+              ) : (
+                <div data-bloc-agenda style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 20 }}>
+                  {agenda.map((e, i) => (
+                    <div key={i} data-evenement style={{ ...carteSecurite, marginBottom: 0, padding: "12px 16px", display: "flex", gap: 14 }}>
+                      <div style={{ minWidth: 92, fontFamily: "'Space Grotesk', sans-serif", fontWeight: 600, fontSize: 13.5 }}>
+                        {e.toute_la_journee ? "Journée" : `${heureFr(e.debut)}${e.fin ? " – " + heureFr(e.fin) : ""}`}
+                      </div>
+                      <div style={{ fontSize: 13.5, lineHeight: 1.5 }}>
+                        <strong>{e.titre}</strong>
+                        {e.calendrier && <span style={pastilleAssistant("var(--text-muted)")}>{e.calendrier}</span>}
+                        {e.visio && <span style={pastilleAssistant("var(--accent)")}>Visio</span>}
+                        {e.lieu && <div style={{ color: "var(--text-muted)", fontSize: 12.5 }}>{e.lieu}</div>}
+                        {e.nb_participants > 1 && <div style={{ color: "var(--text-muted)", fontSize: 12.5 }}>{e.nb_participants} participants</div>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <h3 style={titreAssistant}>
+                Mails reçus depuis hier {heureFr(recap.periode_mails.debut)}
+                {mails && <span style={{ color: "var(--text-muted)", fontWeight: 400 }}> · {mails.liste.length}{mails.plus ? "+" : ""}</span>}
+              </h3>
+              {recap.erreurs?.mails ? (
+                <div style={{ ...carteSecurite, color: "var(--negative)", borderColor: "var(--negative)" }}>Mails indisponibles : {recap.erreurs.mails}</div>
+              ) : mails.liste.length === 0 ? (
+                <div data-bloc-mails style={{ ...carteSecurite, color: "var(--text-muted)" }}>Aucun mail reçu sur cette période.</div>
+              ) : (
+                <div data-bloc-mails style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {mails.liste.map((m) => (
+                    <a key={m.id} href={m.lien} target="_blank" rel="noopener noreferrer" data-mail style={{ ...carteSecurite, marginBottom: 0, padding: "12px 16px", textDecoration: "none", color: "inherit", display: "block" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                        <div style={{ fontSize: 13.5 }}>
+                          <strong>{m.expediteur}</strong>
+                          {m.leboncoin && <span style={pastilleAssistant("#c98a1b")}>Leboncoin</span>}
+                          {m.important && <span style={pastilleAssistant("var(--negative)")}>Important</span>}
+                          {m.non_lu && <span style={pastilleAssistant("var(--accent)")}>Non lu</span>}
+                        </div>
+                        <div style={{ fontSize: 12, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
+                          {m.recu_le.slice(0, 10) === recap.jour ? "ce matin" : "hier"} {heureFr(m.recu_le)}
+                        </div>
+                      </div>
+                      <div style={{ fontSize: 13.5, marginTop: 2 }}>{m.objet}</div>
+                      {m.extrait && <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 2 }}>{m.extrait}</div>}
+                    </a>
+                  ))}
+                </div>
+              )}
+              {mails && mails.autres > 0 && (
+                <p style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 12 }}>
+                  + {mails.autres}{mails.autres_plus ? "+" : ""} promotions ou notifications non détaillées.
+                </p>
+              )}
+              {mails && mails.plus && (
+                <p style={{ fontSize: 12.5, color: "var(--text-muted)" }}>Seuls les premiers mails sont affichés : ouvrez Gmail pour voir la suite.</p>
+              )}
+            </>
+          )}
+        </>
+      )}
     </div>
   );
 }

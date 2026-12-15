@@ -114,6 +114,7 @@ ROUTES_SIMPLES = {
     "update_refacturation_leboncoin": ("a modifié le montant Leboncoin en refacturation", "modification", ("commercial_id", "mois", "montant")),
     "update_refacturation_tarif": ("a modifié un tarif de refacturation", "modification", ("categorie", "prix_unitaire")),
     "deconnecter_google": ("a déconnecté le compte Google d'une entreprise", "securite", ()),
+    "deconnecter_assistant": ("a déconnecté son compte Google de l'assistant", "securite", ()),
     "choisir_lieu_google": ("a choisi le lieu Google d'une entreprise", "modification", ()),
 }
 

@@ -24,6 +24,7 @@ from openpyxl.utils import get_column_letter
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
+import assistant_google
 import etat_des_lieux
 import google_avis
 import journal
@@ -332,6 +333,27 @@ CREATE TABLE IF NOT EXISTS retours_suivi (
     lu_le TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_retours_destinataire ON retours_suivi(destinataire_id, lu_le);
+
+-- Assistant du matin : compte Google connecté (lecture seule de l'agenda et de Gmail), jeton chiffré, et récap
+-- généré chaque jour (expéditeurs, objets, rendez-vous ; jamais le corps des mails), effacé après 7 jours.
+CREATE TABLE IF NOT EXISTS assistant_connexions (
+    utilisateur_id INTEGER PRIMARY KEY,
+    email TEXT,
+    refresh_token TEXT NOT NULL,
+    connecte_le TEXT NOT NULL,
+    derniere_erreur TEXT,
+    actif INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS recaps_assistant (
+    utilisateur_id INTEGER NOT NULL,
+    jour TEXT NOT NULL,
+    contenu TEXT,
+    genere_le TEXT,
+    erreur TEXT,
+    tentatives INTEGER NOT NULL DEFAULT 0,
+    derniere_tentative TEXT,
+    PRIMARY KEY (utilisateur_id, jour)
+);
 
 -- Journal d'activité (admin principal) : qui a fait quoi, et quand. utilisateur_nom est une copie, pour
 -- rester lisible même si le compte est supprimé ensuite. Jamais de mot de passe ni de message privé ici.
@@ -1655,6 +1677,8 @@ def delete_admin_secondaire(utilisateur_id):
     db.execute("DELETE FROM push_abonnements WHERE utilisateur_id = ?", (utilisateur_id,))
     db.execute("DELETE FROM messages WHERE expediteur_id = ? OR destinataire_id = ?", (utilisateur_id, utilisateur_id))
     db.execute("DELETE FROM retours_suivi WHERE destinataire_id = ?", (utilisateur_id,))
+    db.execute("DELETE FROM assistant_connexions WHERE utilisateur_id = ?", (utilisateur_id,))
+    db.execute("DELETE FROM recaps_assistant WHERE utilisateur_id = ?", (utilisateur_id,))
     db.execute("DELETE FROM utilisateurs WHERE id = ?", (utilisateur_id,))
     db.commit()
     return jsonify(ok=True)
@@ -4639,6 +4663,154 @@ def lire_journal():
     ))
 
 
+# ---------- Assistant du matin (administrateur principal pour l'instant) ----------
+
+def adresse_retour_assistant():
+    explicite = os.environ.get("GOOGLE_REDIRECT_URI_ASSISTANT")
+    if explicite:
+        return explicite
+    base = request.url_root.rstrip("/")
+    if "127.0.0.1" not in base and "localhost" not in base:
+        base = base.replace("http://", "https://", 1)
+    return base + "/api/assistant/callback"
+
+
+def maintenant_paris():
+    return datetime.now(assistant_google.PARIS)
+
+
+def pluriel(n, singulier, pluriel_=None):
+    return f"{n} {singulier if n < 2 else (pluriel_ or singulier + 's')}"
+
+
+def notifier_recap(db, utilisateur_id, recap):
+    """Notification « récap prêt » : seulement des totaux, jamais le contenu des mails sur l'écran verrouillé."""
+    nb_rdv = len(recap["agenda"]) if recap.get("agenda") is not None else None
+    nb_mails = len(recap["mails"]["liste"]) if recap.get("mails") is not None else None
+    parties = []
+    if nb_rdv is not None:
+        parties.append(pluriel(nb_rdv, "rendez-vous") + " aujourd'hui")
+    if nb_mails is not None:
+        parties.append(pluriel(nb_mails, "mail") + " depuis hier 19h")
+    user = db.execute("SELECT * FROM utilisateurs WHERE id = ?", (utilisateur_id,)).fetchone()
+    payload = {
+        "titre": "Votre récap du jour est prêt",
+        "corps": " · ".join(parties) or "Ouvrez l'assistant pour le consulter",
+        "nombre": compter_a_traiter(db, user, date_du_jour_paris()) if user else 0,
+        "url": "/?vue=assistant",
+        "tag": "recap-matin",
+    }
+    return envoyer_a_utilisateur(db, utilisateur_id, payload)
+
+
+def boucle_recap_matin():
+    while True:
+        time.sleep(60)
+        db = None
+        try:
+            db = sqlite3.connect(DB_PATH, timeout=30)
+            db.row_factory = sqlite3.Row
+            maintenant = maintenant_paris()
+            assistant_google.generer_recaps_du_matin(
+                db, app.secret_key, maintenant, notifier=lambda uid, recap: notifier_recap(db, uid, recap)
+            )
+            assistant_google.purger(db, maintenant)
+        except Exception:
+            app.logger.exception("Assistant du matin : échec de la tâche")
+        finally:
+            if db is not None:
+                db.close()
+
+
+def demarrer_assistant():
+    if assistant_google.est_configure():
+        threading.Thread(target=boucle_recap_matin, daemon=True).start()
+
+
+@app.get("/api/assistant")
+@admin_complet_requis
+def etat_assistant():
+    db = get_db()
+    ligne = assistant_google.connexion(db, g.user["id"])
+    maintenant = maintenant_paris()
+    enregistre = assistant_google.recap_enregistre(db, g.user["id"], maintenant.date()) if ligne else None
+    return jsonify(
+        configure=assistant_google.est_configure(),
+        adresse_retour=adresse_retour_assistant(),
+        heure_recap=assistant_google.HEURE_RECAP,
+        maintenant=maintenant.isoformat(timespec="minutes"),
+        connexion=(
+            {"email": ligne["email"], "connecte_le": ligne["connecte_le"], "derniere_erreur": ligne["derniere_erreur"]}
+            if ligne else None
+        ),
+        recap=enregistre["contenu"] if enregistre else None,
+        erreur=enregistre["erreur"] if enregistre else None,
+    )
+
+
+@app.get("/api/assistant/connecter")
+@admin_complet_requis
+def connecter_assistant():
+    if not assistant_google.est_configure():
+        return jsonify(error="GOOGLE_CLIENT_ID et GOOGLE_CLIENT_SECRET ne sont pas définis sur le serveur"), 400
+    etat = secrets.token_urlsafe(24)
+    session["assistant_oauth"] = {"etat": etat, "utilisateur_id": g.user["id"]}
+    return redirect(assistant_google.url_autorisation(adresse_retour_assistant(), etat))
+
+
+@app.get("/api/assistant/callback")
+@admin_complet_requis
+def retour_assistant():
+    attendu = session.pop("assistant_oauth", None)
+    etat = request.args.get("state", "")
+
+    def retour(statut, detail=""):
+        return redirect(f"/?vue=assistant&assistant={statut}" + (f"&detail={quote(detail)}" if detail else ""))
+
+    if not attendu or attendu["utilisateur_id"] != g.user["id"] or not secrets.compare_digest(attendu["etat"], etat):
+        return retour("erreur", "Demande de connexion invalide ou expirée, recommencez.")
+    if request.args.get("error"):
+        return retour("erreur", "Autorisation refusée côté Google.")
+    db = get_db()
+    try:
+        jetons = assistant_google.echanger_code(request.args.get("code", ""), adresse_retour_assistant())
+        if not assistant_google.scopes_accordes(jetons):
+            return retour("erreur", "Il faut autoriser la lecture de l'agenda ET des mails : recommencez en laissant toutes les cases cochées.")
+        if not jetons.get("refresh_token"):
+            return retour(
+                "erreur",
+                "Google n'a pas fourni d'autorisation permanente : retirez l'accès de cette application dans le "
+                "compte Google concerné, puis recommencez.",
+            )
+        email_compte = assistant_google.email_du_compte(jetons["access_token"])
+        assistant_google.enregistrer_connexion(db, app.secret_key, g.user["id"], jetons["refresh_token"], email_compte)
+    except google_avis.ErreurGoogle as e:
+        return retour("erreur", e.message)
+    journal.ecrire(db, g.user, "a connecté son compte Google à l'assistant (lecture de l'agenda et des mails)", "securite")
+    return retour("ok")
+
+
+@app.post("/api/assistant/actualiser")
+@admin_complet_requis
+def actualiser_assistant():
+    db = get_db()
+    if assistant_google.connexion(db, g.user["id"]) is None:
+        return jsonify(error="Connectez d'abord votre compte Google"), 400
+    try:
+        recap = assistant_google.actualiser(db, app.secret_key, g.user["id"], maintenant_paris())
+    except google_avis.ErreurGoogle as e:
+        statut = 429 if e.code == "trop_tot" else 502
+        return jsonify(error=e.message, code=e.code), statut
+    return jsonify(recap=recap)
+
+
+@app.delete("/api/assistant/connexion")
+@admin_complet_requis
+def deconnecter_assistant():
+    assistant_google.supprimer_connexion(get_db(), app.secret_key, g.user["id"])
+    return jsonify(ok=True)
+
+
 # ---------- Frontend ----------
 
 _version_app_cache = {"mtime": None, "valeur": ""}
@@ -4677,6 +4849,7 @@ init_db()
 demarrer_synchro_google()
 demarrer_rappels_push()
 demarrer_sauvegardes()
+demarrer_assistant()
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=8731, debug=True)

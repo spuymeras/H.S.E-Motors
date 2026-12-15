@@ -688,6 +688,7 @@ export default function App() {
   // retombe sur le tableau de bord. Les Notifications restent ouvertes (onglet Suivi vente seulement). À placer avant les « return » ci-dessous (ordre des hooks).
   useEffect(() => {
     if (utilisateur && !aAccesMandats && vue === "mandats") setVue("tableau");
+    if (utilisateur && utilisateur.role !== "admin" && vue === "securite") setVue("tableau");
   }, [utilisateur, aAccesMandats, vue]);
 
   if (chargement) {
@@ -830,6 +831,7 @@ export default function App() {
     aAccesMandats && { id: "mandats", libelle: "Suivi mandat", icone: FileSignature },
     { id: "recherches", libelle: "Recherche client", icone: UserSearch },
     estAdmin && { id: "charges", libelle: "Charges fixes", icone: Wallet },
+    estAdminPrincipal && { id: "securite", libelle: "Sécurité", icone: ShieldCheck },
   ].filter(Boolean);
 
   const choisirVue = (id) => {
@@ -1157,6 +1159,8 @@ export default function App() {
             }}
           />
         )}
+
+        {vue === "securite" && estAdminPrincipal && <Securite onErreur={setErreur} />}
 
         {vue === "suivi" && estAdmin && <SuiviVentes entreprises={entreprises} onErreur={setErreur} signalActualisation={signalActualisation} />}
 
@@ -4128,6 +4132,241 @@ function ModalAdminSecondaire({ onFermer, onValider }) {
           Créer le compte
         </button>
       </div>
+    </div>
+  );
+}
+
+// ---------- Sécurité : sauvegardes de la base et journal d'activité (administrateur principal) ----------
+
+const GENRES_SAUVEGARDE = { auto: "Automatique", manuel: "Manuelle", "avant-restauration": "Avant restauration" };
+const CATEGORIES_JOURNAL = [
+  { id: "", libelle: "Toutes les actions" },
+  { id: "connexion", libelle: "Connexions" },
+  { id: "creation", libelle: "Créations" },
+  { id: "modification", libelle: "Modifications" },
+  { id: "suppression", libelle: "Suppressions" },
+  { id: "export", libelle: "Exports" },
+  { id: "securite", libelle: "Sécurité et comptes" },
+];
+const COULEURS_CATEGORIE = {
+  connexion: "var(--text-muted)", creation: "var(--positive)", modification: "var(--accent)",
+  suppression: "var(--negative)", export: "#c98a1b", securite: "#9b6bd6",
+};
+
+const carteSecurite = { background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 12, padding: "16px 18px", marginBottom: 12 };
+const dateHeureFr = (iso, utc) =>
+  iso ? new Date(utc ? iso.replace(" ", "T") + "Z" : iso).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+const tailleFr = (octets) => (octets >= 1048576 ? `${(octets / 1048576).toFixed(1)} Mo` : `${Math.max(1, Math.round(octets / 1024))} Ko`);
+
+function Securite({ onErreur }) {
+  const [onglet, setOnglet] = useState("sauvegardes");
+  return (
+    <div data-vue="securite">
+      <div style={styles.sectionHeader}>
+        <h2 style={styles.sectionTitre}>Sécurité</h2>
+      </div>
+      <div style={styles.ongletsRangee}>
+        {[["sauvegardes", "Sauvegardes"], ["journal", "Journal d'activité"]].map(([id, libelle]) => (
+          <button key={id} data-onglet={id} style={{ ...styles.onglet, ...(onglet === id ? styles.ongletActif : {}) }} onClick={() => setOnglet(id)}>
+            {libelle}
+          </button>
+        ))}
+      </div>
+      {onglet === "sauvegardes" ? <SauvegardesBase onErreur={onErreur} /> : <JournalActivite onErreur={onErreur} />}
+    </div>
+  );
+}
+
+function SauvegardesBase({ onErreur }) {
+  const [etat, setEtat] = useState(null);
+  const [enCours, setEnCours] = useState(false);
+
+  const charger = () => api("/api/sauvegardes").then(setEtat).catch((e) => onErreur(e.message));
+  useEffect(() => { charger(); }, []);
+
+  const creer = async () => {
+    setEnCours(true);
+    try {
+      await api("/api/sauvegardes", { method: "POST" });
+      await charger();
+    } catch (e) {
+      onErreur(e.message);
+    } finally {
+      setEnCours(false);
+    }
+  };
+
+  if (!etat) return <div style={styles.videEtat}>Chargement…</div>;
+  const derniere = etat.derniere_automatique;
+  return (
+    <div data-bloc="sauvegardes">
+      <div
+        data-etat-sauvegarde={etat.alerte ? "alerte" : "ok"}
+        style={{
+          ...carteSecurite, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap",
+          borderColor: etat.alerte ? "var(--negative)" : "var(--border)",
+        }}
+      >
+        <div>
+          <div style={{ fontWeight: 600, color: etat.alerte ? "var(--negative)" : "var(--text)" }}>
+            {etat.alerte || `Dernière sauvegarde automatique : ${dateHeureFr(derniere.date)}`}
+          </div>
+          <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 4 }}>
+            Une copie vérifiée de toute la base est faite chaque nuit et gardée 14 jours sur le serveur.
+          </div>
+        </div>
+        <button style={styles.boutonAjout} data-action="creer-sauvegarde" disabled={enCours} onClick={creer}>
+          <Download size={16} strokeWidth={2.5} /> {enCours ? "Sauvegarde…" : "Sauvegarder maintenant"}
+        </button>
+      </div>
+
+      {etat.sauvegardes.length === 0 ? (
+        <div style={styles.videEtat}>Aucune sauvegarde pour l'instant.</div>
+      ) : (
+        <div style={styles.tableauConteneur}>
+          <table style={{ ...styles.tableau, minWidth: 0 }}>
+            <thead>
+              <tr>
+                <th style={styles.th}>Date</th>
+                <th style={styles.th}>Type</th>
+                <th style={styles.th}>Taille</th>
+                <th style={styles.th}></th>
+              </tr>
+            </thead>
+            <tbody>
+              {etat.sauvegardes.map((s) => (
+                <tr key={s.nom} style={styles.tr} data-sauvegarde={s.nom}>
+                  <td style={styles.td}>{dateHeureFr(s.date)}</td>
+                  <td style={styles.td}>{GENRES_SAUVEGARDE[s.genre] || s.genre}</td>
+                  <td style={styles.td}>{tailleFr(s.taille)}</td>
+                  <td style={{ ...styles.td, textAlign: "right" }}>
+                    <a href={`/api/sauvegardes/${encodeURIComponent(s.nom)}`} download style={{ color: "var(--accent)", fontSize: 13, textDecoration: "none" }}>
+                      Télécharger
+                    </a>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <p style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 14, lineHeight: 1.5 }}>
+        Ces copies sont sur le même serveur que l'application : elles protègent d'une erreur ou d'une corruption, pas de la perte du serveur.
+        Télécharge-en une de temps en temps et garde-la sur ton ordinateur. Pour restaurer une sauvegarde, demande-le à Claude.
+      </p>
+    </div>
+  );
+}
+
+function JournalActivite({ onErreur }) {
+  const [entrees, setEntrees] = useState([]);
+  const [acteurs, setActeurs] = useState([]);
+  const [suivant, setSuivant] = useState(null);
+  const [acteur, setActeur] = useState("");
+  const [categorie, setCategorie] = useState("");
+  const [recherche, setRecherche] = useState("");
+  const [rechercheEnvoyee, setRechercheEnvoyee] = useState("");
+  const [ouverts, setOuverts] = useState({});
+  const [chargement, setChargement] = useState(true);
+
+  const requete = (avant) => {
+    const params = new URLSearchParams({ limite: "50" });
+    if (avant) params.set("avant", avant);
+    if (acteur) params.set("utilisateur", acteur);
+    if (categorie) params.set("categorie", categorie);
+    if (rechercheEnvoyee) params.set("q", rechercheEnvoyee);
+    return api(`/api/journal?${params}`);
+  };
+
+  useEffect(() => {
+    let actif = true;
+    setChargement(true);
+    requete(null)
+      .then((r) => { if (actif) { setEntrees(r.entrees); setSuivant(r.suivant); setActeurs(r.acteurs); } })
+      .catch((e) => onErreur(e.message))
+      .finally(() => { if (actif) setChargement(false); });
+    return () => { actif = false; };
+  }, [acteur, categorie, rechercheEnvoyee]);
+
+  const plus = async () => {
+    try {
+      const r = await requete(suivant);
+      setEntrees((prec) => [...prec, ...r.entrees]);
+      setSuivant(r.suivant);
+    } catch (e) {
+      onErreur(e.message);
+    }
+  };
+
+  return (
+    <div data-bloc="journal">
+      <div style={styles.filtreRangee}>
+        <select data-filtre="acteur" style={{ ...styles.select, width: "auto", marginTop: 0 }} value={acteur} onChange={(e) => setActeur(e.target.value)}>
+          <option value="">Tous les comptes</option>
+          {acteurs.map((a) => <option key={a} value={a}>{a}</option>)}
+        </select>
+        <select data-filtre="categorie" style={{ ...styles.select, width: "auto", marginTop: 0 }} value={categorie} onChange={(e) => setCategorie(e.target.value)}>
+          {CATEGORIES_JOURNAL.map((c) => <option key={c.id} value={c.id}>{c.libelle}</option>)}
+        </select>
+        <form style={{ display: "flex", gap: 6 }} onSubmit={(e) => { e.preventDefault(); setRechercheEnvoyee(recherche.trim()); }}>
+          <input
+            data-filtre="recherche" style={{ ...styles.input, width: 220 }} placeholder="Rechercher (client, plaque…)"
+            value={recherche} onChange={(e) => setRecherche(e.target.value)}
+          />
+          <button type="submit" style={styles.boutonSecondaire}><Search size={14} /> Chercher</button>
+        </form>
+      </div>
+
+      {chargement ? (
+        <div style={styles.videEtat}>Chargement…</div>
+      ) : entrees.length === 0 ? (
+        <div style={styles.videEtat}>Aucune activité enregistrée pour ces critères.</div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {entrees.map((e) => (
+            <div key={e.id} data-entree-journal={e.id} style={{ ...carteSecurite, marginBottom: 0, padding: "12px 16px" }}>
+              <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                <div style={{ fontSize: 13.5, lineHeight: 1.45 }}>
+                  <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: COULEURS_CATEGORIE[e.categorie] || "var(--text-muted)", marginRight: 8 }} />
+                  <strong>{e.utilisateur || "Visiteur non connecté"}</strong> {e.libelle}
+                </div>
+                <div style={{ fontSize: 12, color: "var(--text-muted)", whiteSpace: "nowrap" }}>{dateHeureFr(e.cree_le, true)}</div>
+              </div>
+              {e.detail && e.detail.lignes.length > 0 && (
+                <div style={{ marginTop: 6 }}>
+                  <button
+                    data-action="detail-journal"
+                    style={{ background: "transparent", border: "none", color: "var(--accent)", fontSize: 12.5, cursor: "pointer", padding: 0, fontFamily: "'Inter', sans-serif" }}
+                    onClick={() => setOuverts((o) => ({ ...o, [e.id]: !o[e.id] }))}
+                  >
+                    {ouverts[e.id] ? "Masquer le détail" : e.detail.type === "diff" ? `Voir ce qui a changé (${e.detail.lignes.length})` : "Voir le détail"}
+                  </button>
+                  {ouverts[e.id] && (
+                    <ul data-detail-journal style={{ margin: "8px 0 0", paddingLeft: 18, fontSize: 12.5, color: "var(--text-muted)", lineHeight: 1.6 }}>
+                      {e.detail.lignes.map((l, i) => (
+                        <li key={i}>
+                          {e.detail.type === "diff" ? (
+                            <><strong style={{ color: "var(--text)" }}>{l[0]}</strong> : {String(l[1])} → {String(l[2])}</>
+                          ) : (
+                            <><strong style={{ color: "var(--text)" }}>{l[0]}</strong> : {String(l[1])}</>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+          ))}
+          {suivant && (
+            <button style={{ ...styles.boutonSecondaire, alignSelf: "center" }} data-action="plus-journal" onClick={plus}>Voir plus ancien</button>
+          )}
+        </div>
+      )}
+      <p style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 14 }}>
+        Le journal garde 13 mois. Il ne contient ni mot de passe ni message privé.
+      </p>
     </div>
   );
 }

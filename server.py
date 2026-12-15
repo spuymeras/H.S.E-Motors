@@ -26,6 +26,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import etat_des_lieux
 import google_avis
+import journal
+import sauvegardes
 
 try:
     import email_config
@@ -85,6 +87,29 @@ def close_db(exception=None):
     db = g.pop("db", None)
     if db is not None:
         db.close()
+
+
+@app.before_request
+def journal_avant_requete():
+    """Photographie la ligne concernée avant une modification, pour le journal d'activité."""
+    if request.method in ("POST", "PUT", "DELETE", "PATCH") and request.endpoint in journal.ROUTES:
+        try:
+            journal.avant_requete(get_db())
+        except Exception:
+            app.logger.exception("Journal d'activité : lecture avant requête impossible")
+
+
+@app.after_request
+def journal_apres_requete(reponse):
+    """Enregistre dans le journal les actions réussies. Une erreur ici ne doit jamais casser la requête."""
+    if request.method in ("POST", "PUT", "DELETE", "PATCH") and (
+        request.endpoint in journal.ROUTES or request.endpoint in journal.ROUTES_SIMPLES
+    ):
+        try:
+            journal.apres_requete(get_db(), reponse)
+        except Exception:
+            app.logger.exception("Journal d'activité : enregistrement impossible")
+    return reponse
 
 
 SCHEMA = """
@@ -307,6 +332,23 @@ CREATE TABLE IF NOT EXISTS retours_suivi (
     lu_le TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_retours_destinataire ON retours_suivi(destinataire_id, lu_le);
+
+-- Journal d'activité (admin principal) : qui a fait quoi, et quand. utilisateur_nom est une copie, pour
+-- rester lisible même si le compte est supprimé ensuite. Jamais de mot de passe ni de message privé ici.
+CREATE TABLE IF NOT EXISTS journal_activite (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cree_le TEXT NOT NULL,
+    utilisateur_id INTEGER,
+    utilisateur_nom TEXT,
+    role TEXT,
+    categorie TEXT NOT NULL,
+    libelle TEXT NOT NULL,
+    detail TEXT,
+    cible_type TEXT,
+    cible_id INTEGER,
+    ip TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_journal_cree_le ON journal_activite(cree_le);
 
 -- Historique des commentaires d'un commercial sur un dossier, affiché dans la colonne « Commentaire » du Suivi ventes.
 CREATE TABLE IF NOT EXISTS suivi_commentaires (
@@ -846,6 +888,9 @@ def login():
     if user is None or not check_password_hash(user["password_hash"], mot_de_passe):
         enregistrer_tentative(db, "login", identifiant, reussi=False)
         db.commit()
+        # On ne note l'identifiant que s'il existe : un mot de passe tapé dans ce champ n'entre pas au journal.
+        libelle = f"Échec de connexion sur le compte « {user['identifiant']} »" if user else "Échec de connexion (identifiant inconnu)"
+        journal.ecrire(db, None, libelle, "connexion")
         return jsonify(error="Identifiant ou mot de passe incorrect"), 401
     if user["role"] == "commercial":
         com = db.execute("SELECT actif FROM commerciaux WHERE id = ?", (user["commercial_id"],)).fetchone()
@@ -856,6 +901,7 @@ def login():
 
     enregistrer_tentative(db, "login", identifiant, reussi=True)
     db.commit()
+    journal.ecrire(db, user, "s'est connecté", "connexion")
     session.clear()
     session["uid"] = user["id"]
     session.permanent = True
@@ -996,6 +1042,7 @@ def reinitialiser_mot_de_passe():
     )
     db.execute("UPDATE reinitialisations_mdp SET utilise = 1 WHERE id = ?", (demande_valide["id"],))
     db.commit()
+    journal.ecrire(db, user, "a réinitialisé son mot de passe avec un code reçu par e-mail", "securite")
     return jsonify(ok=True)
 
 
@@ -2011,6 +2058,11 @@ def update_dossier(dossier_id):
     commercial_id = row["commercial_id"]
     if est_type_admin(g.user) and data.get("commercial_id"):
         commercial_id = data["commercial_id"]
+        if not db.execute("SELECT 1 FROM commerciaux WHERE id = ?", (commercial_id,)).fetchone():
+            return jsonify(error="Commercial inconnu"), 400
+    # Comme à la création : un dossier ne peut pas se retrouver sans client ni voiture.
+    if not (data.get("client", row["client"]) or "").strip() or not (data.get("voiture", row["voiture"]) or "").strip():
+        return jsonify(error="Le client et la voiture sont requis"), 400
 
     frais_intermediation = float(data.get("frais_intermediation", row["frais_intermediation"]) or 0)
     commission_agence = float(data.get("commission_agence", row["commission_agence"]) or 0)
@@ -4509,6 +4561,84 @@ def push_test():
     return jsonify(ok=True, envoyes=envoyes)
 
 
+# ---------- Sauvegardes et journal d'activité (administrateur principal) ----------
+
+SAUVEGARDE_VERIFICATION_SECONDES = 3600
+
+
+def boucle_sauvegardes():
+    """Chaque worker se réveille toutes les heures ; le verrou de sauvegardes.py garantit qu'un seul
+    fait réellement la sauvegarde quotidienne. Le journal est purgé au passage."""
+    time.sleep(45)
+    while True:
+        try:
+            sauvegardes.sauvegarde_automatique_si_necessaire(DB_PATH, DATA_DIR)
+        except Exception:
+            app.logger.exception("Sauvegarde automatique : échec")
+        db = None
+        try:
+            db = sqlite3.connect(DB_PATH, timeout=30)
+            journal.purger(db)
+        except Exception:
+            app.logger.exception("Purge du journal : échec")
+        finally:
+            if db is not None:
+                db.close()
+        time.sleep(SAUVEGARDE_VERIFICATION_SECONDES)
+
+
+def demarrer_sauvegardes():
+    if not app.config.get("TESTING_SANS_THREADS"):
+        threading.Thread(target=boucle_sauvegardes, daemon=True).start()
+
+
+@app.get("/api/sauvegardes")
+@admin_complet_requis
+def lister_sauvegardes():
+    return jsonify(sauvegardes.etat(DATA_DIR))
+
+
+@app.post("/api/sauvegardes")
+@admin_complet_requis
+def creer_sauvegarde_manuelle():
+    try:
+        info = sauvegardes.creer(DB_PATH, DATA_DIR, "manuel")
+    except FileExistsError:
+        return jsonify(error="Une sauvegarde vient d'être faite, réessayez dans une seconde"), 409
+    except Exception:
+        app.logger.exception("Sauvegarde manuelle : échec")
+        return jsonify(error="La sauvegarde a échoué, rien n'a été enregistré"), 500
+    journal.ecrire(get_db(), g.user, "a créé une sauvegarde de la base", "securite", {"type": "valeurs", "lignes": [["Fichier", info["nom"]]]})
+    return jsonify(info), 201
+
+
+@app.get("/api/sauvegardes/<nom>")
+@admin_complet_requis
+def telecharger_sauvegarde(nom):
+    if not sauvegardes.nom_valide(nom) or not (sauvegardes.dossier_sauvegardes(DATA_DIR) / nom).exists():
+        return jsonify(error="Sauvegarde introuvable"), 404
+    journal.ecrire(get_db(), g.user, "a téléchargé une sauvegarde de la base", "securite", {"type": "valeurs", "lignes": [["Fichier", nom]]})
+    reponse = send_from_directory(sauvegardes.dossier_sauvegardes(DATA_DIR), nom, as_attachment=True)
+    reponse.headers["Cache-Control"] = "no-store"
+    return reponse
+
+
+@app.get("/api/journal")
+@admin_complet_requis
+def lire_journal():
+    try:
+        limite = min(max(int(request.args.get("limite", 100)), 1), 300)
+        avant_id = int(request.args["avant"]) if request.args.get("avant") else None
+    except ValueError:
+        return jsonify(error="Paramètre invalide"), 400
+    return jsonify(journal.lister(
+        get_db(), limite=limite, avant_id=avant_id,
+        utilisateur=request.args.get("utilisateur") or None,
+        categorie=request.args.get("categorie") or None,
+        recherche=(request.args.get("q") or "").strip()[:80] or None,
+    ))
+
+
 # ---------- Frontend ----------
 
 _version_app_cache = {"mtime": None, "valeur": ""}
@@ -4546,6 +4676,7 @@ def api_version():
 init_db()
 demarrer_synchro_google()
 demarrer_rappels_push()
+demarrer_sauvegardes()
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=8731, debug=True)

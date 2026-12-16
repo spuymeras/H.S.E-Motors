@@ -4819,12 +4819,13 @@ _version_app_cache = {"mtime": None, "valeur": ""}
 def version_app():
     """Empreinte courte de la page de l'application. Elle change à chaque déploiement : chaque page
     chargée la connaît (balise <meta>), et l'appli la compare à celle du serveur pour proposer
-    « Nouvelle version disponible » sans jamais recharger de force."""
-    chemin = Path(app.static_folder) / "index.html"
-    mtime = chemin.stat().st_mtime_ns
-    if _version_app_cache["mtime"] != mtime:
-        _version_app_cache["mtime"] = mtime
-        _version_app_cache["valeur"] = hashlib.sha256(chemin.read_bytes()).hexdigest()[:12]
+    « Nouvelle version disponible » sans jamais recharger de force. Elle couvre la page ET le module du
+    scanner (/scan.js) : modifier l'un sans l'autre doit aussi déclencher la proposition."""
+    fichiers = [Path(app.static_folder) / "index.html", Path(app.static_folder) / "scan.js"]
+    signature = tuple(f.stat().st_mtime_ns for f in fichiers if f.exists())
+    if _version_app_cache["mtime"] != signature:
+        _version_app_cache["mtime"] = signature
+        _version_app_cache["valeur"] = hashlib.sha256(b"".join(f.read_bytes() for f in fichiers if f.exists())).hexdigest()[:12]
     return _version_app_cache["valeur"]
 
 

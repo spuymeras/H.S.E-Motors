@@ -243,7 +243,8 @@
 <script type="text/babel" data-type="module" data-presets="react">
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { Car, TrendingUp, Users, LogOut, Plus, X, Pencil, Trash2, ShieldCheck, Search, RefreshCw, Target, Building2, Minimize2, Maximize2, Star, FileSpreadsheet, FileUp, Receipt, Wallet, PiggyBank, FastForward, Sun, Moon, Camera, Check, FileText, Download, Share2, ClipboardCheck, ExternalLink, LayoutDashboard, FolderOpen, FileSignature, Menu, Bell, UserSearch, MessageSquare, Send, ArrowLeft, Sparkles, CalendarDays, Mail } from "lucide-react";
+import { Car, TrendingUp, Users, LogOut, Plus, X, Pencil, Trash2, ShieldCheck, Search, RefreshCw, Target, Building2, Minimize2, Maximize2, Star, FileSpreadsheet, FileUp, Receipt, Wallet, PiggyBank, FastForward, Sun, Moon, Camera, Check, FileText, Download, Share2, ClipboardCheck, ExternalLink, LayoutDashboard, FolderOpen, FileSignature, Menu, Bell, UserSearch, MessageSquare, Send, ArrowLeft, Sparkles, CalendarDays, Mail, ScanLine, RotateCw } from "lucide-react";
+import { detecterCoins, ordonnerCoins, redresser, tourner90, appliquerFiltre, construirePdf } from "/scan.js";
 
 // ---------- API ----------
 
@@ -828,6 +829,7 @@ export default function App() {
     estAdmin && { id: "suivi", libelle: "Suivi ventes", icone: FileSpreadsheet },
     { id: "refacturation", libelle: "Refacturation", icone: Receipt },
     { id: "avis", libelle: "Avis Google", icone: Star },
+    { id: "scanner", libelle: "Scanner", icone: ScanLine },
     { id: "edl", libelle: "États des lieux", icone: ClipboardCheck },
     peutToutVoir && { id: "equipe", libelle: "Équipe & entreprises", icone: Users },
     aAccesMandats && { id: "mandats", libelle: "Suivi mandat", icone: FileSignature },
@@ -1161,6 +1163,8 @@ export default function App() {
             }}
           />
         )}
+
+        {vue === "scanner" && <Scanner onErreur={setErreur} />}
 
         {vue === "assistant" && estAdminPrincipal && <Assistant onErreur={setErreur} />}
 
@@ -4136,6 +4140,293 @@ function ModalAdminSecondaire({ onFermer, onValider }) {
           Créer le compte
         </button>
       </div>
+    </div>
+  );
+}
+
+// ---------- Scanner : photographier un document, le redresser, le partager en PDF ----------
+//
+// Tout se passe sur le téléphone (voir /scan.js) : aucune image ni aucun PDF n'est envoyé au serveur.
+// Les pages en cours restent en mémoire tant que l'appli est ouverte (changer de rubrique ne les perd pas).
+
+const scansEnCours = { pages: [] };
+const FILTRES_SCAN = [["document", "Document"], ["couleur", "Couleur"], ["nb", "Noir et blanc"]];
+
+const nomScanParDefaut = () => {
+  const d = new Date();
+  const deux = (n) => String(n).padStart(2, "0");
+  return `Scan ${d.getFullYear()}-${deux(d.getMonth() + 1)}-${deux(d.getDate())} ${deux(d.getHours())}h${deux(d.getMinutes())}`;
+};
+
+function Scanner({ onErreur }) {
+  const [pages, setPagesBrut] = useState(scansEnCours.pages);
+  const [etape, setEtape] = useState("accueil"); // accueil | cadrage | resultat | fin
+  const [photo, setPhoto] = useState(null); // { source, url, coins, fiable }
+  const [brute, setBrute] = useState(null); // page redressée, avant filtre
+  const [filtre, setFiltre] = useState("document");
+  const [occupe, setOccupe] = useState(false);
+  const [nom, setNom] = useState(nomScanParDefaut);
+  const [envoye, setEnvoye] = useState(false);
+  const refCamera = useRef(null);
+  const refGalerie = useRef(null);
+  const refSvg = useRef(null);
+  const refApercu = useRef(null);
+  const glisse = useRef(null);
+
+  const setPages = (f) => setPagesBrut((prec) => { const suite = typeof f === "function" ? f(prec) : f; scansEnCours.pages = suite; return suite; });
+
+  // Lecture de la photo : réduction à 3000 px (assez pour un texte net), détection des coins sur une version de 640 px.
+  const lirePhoto = async (fichier) => {
+    if (!fichier) return;
+    setOccupe(true);
+    try {
+      const url = URL.createObjectURL(fichier);
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const e1 = Math.min(1, 3000 / Math.max(img.naturalWidth, img.naturalHeight));
+      const w = Math.round(img.naturalWidth * e1), h = Math.round(img.naturalHeight * e1);
+      const canvas = document.createElement("canvas");
+      canvas.width = w; canvas.height = h;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, w, h);
+      URL.revokeObjectURL(url);
+      const source = ctx.getImageData(0, 0, w, h);
+      const e2 = Math.min(1, 640 / Math.max(w, h));
+      const pw = Math.round(w * e2), ph = Math.round(h * e2);
+      const petit = document.createElement("canvas");
+      petit.width = pw; petit.height = ph;
+      const pctx = petit.getContext("2d", { willReadFrequently: true });
+      pctx.drawImage(canvas, 0, 0, pw, ph);
+      const det = detecterCoins(pctx.getImageData(0, 0, pw, ph).data, pw, ph);
+      const e3 = Math.min(1, 1400 / Math.max(w, h));
+      const affichage = document.createElement("canvas");
+      affichage.width = Math.round(w * e3); affichage.height = Math.round(h * e3);
+      affichage.getContext("2d").drawImage(canvas, 0, 0, affichage.width, affichage.height);
+      setPhoto({ source, url: affichage.toDataURL("image/jpeg", 0.8), coins: det.coins.map(([x, y]) => [x / e2, y / e2]), fiable: det.fiable });
+      setEtape("cadrage");
+    } catch (e) {
+      onErreur("Impossible de lire cette photo. Réessayez, ou choisissez-la dans la galerie.");
+    } finally {
+      setOccupe(false);
+    }
+  };
+
+  const choisir = (e) => {
+    const fichier = e.target.files && e.target.files[0];
+    e.target.value = ""; // permet de reprendre la même photo
+    lirePhoto(fichier);
+  };
+
+  // Poignées de cadrage : on les glisse au doigt ; les coordonnées sont celles de la photo (viewBox du SVG).
+  const deplacer = (e) => {
+    if (glisse.current === null || !refSvg.current || !photo) return;
+    const r = refSvg.current.getBoundingClientRect();
+    const w = photo.source.width, h = photo.source.height;
+    const x = Math.max(0, Math.min(w, ((e.clientX - r.left) / r.width) * w));
+    const y = Math.max(0, Math.min(h, ((e.clientY - r.top) / r.height) * h));
+    const i = glisse.current;
+    setPhoto((p) => ({ ...p, coins: p.coins.map((c, k) => (k === i ? [x, y] : c)) }));
+  };
+
+  const redresserPhoto = () => {
+    setOccupe(true);
+    setTimeout(() => {
+      try {
+        setBrute(redresser(photo.source, ordonnerCoins(photo.coins)));
+        setFiltre("document");
+        setEtape("resultat");
+      } catch (e) {
+        onErreur(e.message);
+      } finally {
+        setOccupe(false);
+      }
+    }, 30);
+  };
+
+  const finale = React.useMemo(() => (brute ? appliquerFiltre(brute, filtre) : null), [brute, filtre]);
+  useEffect(() => {
+    if (etape !== "resultat" || !finale || !refApercu.current) return;
+    const c = refApercu.current;
+    c.width = finale.width; c.height = finale.height;
+    c.getContext("2d").putImageData(new ImageData(finale.data, finale.width, finale.height), 0, 0);
+  }, [etape, finale]);
+
+  const ajouterPage = async () => {
+    setOccupe(true);
+    try {
+      const c = document.createElement("canvas");
+      c.width = finale.width; c.height = finale.height;
+      c.getContext("2d").putImageData(new ImageData(finale.data, finale.width, finale.height), 0, 0);
+      const blob = await new Promise((res) => c.toBlob(res, "image/jpeg", 0.82));
+      const mini = document.createElement("canvas");
+      const e = 140 / Math.max(finale.width, finale.height);
+      mini.width = Math.round(finale.width * e); mini.height = Math.round(finale.height * e);
+      mini.getContext("2d").drawImage(c, 0, 0, mini.width, mini.height);
+      const jpeg = new Uint8Array(await blob.arrayBuffer());
+      setPages((prec) => [...prec, { id: Date.now() + Math.random(), jpeg, largeur: finale.width, hauteur: finale.height, miniature: mini.toDataURL("image/jpeg", 0.7) }]);
+      setBrute(null); setPhoto(null);
+      setEtape("accueil");
+    } catch (e) {
+      onErreur("Impossible d'enregistrer cette page.");
+    } finally {
+      setOccupe(false);
+    }
+  };
+
+  // PDF assemblé une fois pour toutes dès l'écran final : le partage doit partir directement du clic (exigence de l'iPhone).
+  const fichierPdf = React.useMemo(() => {
+    if (etape !== "fin" || !pages.length) return null;
+    const propre = (nom.trim() || "Scan").replace(/[\\/:*?"<>|]/g, "-").slice(0, 80);
+    return new File([construirePdf(pages)], `${propre}.pdf`, { type: "application/pdf" });
+  }, [etape, pages, nom]);
+  const urlPdf = React.useMemo(() => (fichierPdf ? URL.createObjectURL(fichierPdf) : null), [fichierPdf]);
+  useEffect(() => () => { if (urlPdf) URL.revokeObjectURL(urlPdf); }, [urlPdf]);
+
+  const partageDispo = typeof navigator !== "undefined" && !!navigator.share && !!navigator.canShare;
+  const partager = async () => {
+    try {
+      if (partageDispo && navigator.canShare({ files: [fichierPdf] })) {
+        await navigator.share({ files: [fichierPdf], title: fichierPdf.name });
+        setEnvoye(true);
+      } else {
+        window.open(urlPdf, "_blank");
+      }
+    } catch (e) {
+      if (e.name !== "AbortError") onErreur(e.message || "Le partage a échoué");
+    }
+  };
+
+  const nouveauScan = () => {
+    if (pages.length && !confirm("Effacer les pages scannées ? Elles ne sont conservées nulle part ailleurs.")) return;
+    setPages([]); setEnvoye(false); setNom(nomScanParDefaut()); setEtape("accueil");
+  };
+
+  const miniatures = (supprimable) => (
+    <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 14 }}>
+      {pages.map((p, i) => (
+        <div key={p.id} data-page-scan={i + 1} style={{ position: "relative" }}>
+          <img src={p.miniature} alt={`Page ${i + 1}`} style={{ display: "block", height: 96, borderRadius: 6, border: "1px solid var(--border)" }} />
+          <span style={{ position: "absolute", left: 4, bottom: 4, background: "rgba(0,0,0,0.65)", color: "#fff", fontSize: 11, borderRadius: 4, padding: "0 5px" }}>{i + 1}</span>
+          {supprimable && (
+            <button type="button" aria-label={`Supprimer la page ${i + 1}`} data-action="supprimer-page-scan" onClick={() => { setPages((prec) => prec.filter((x) => x.id !== p.id)); }}
+              style={{ position: "absolute", top: -6, right: -6, width: 24, height: 24, borderRadius: 12, border: "none", background: "var(--negative)", color: "#fff", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", padding: 0 }}>
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+
+  const w = photo?.source.width, h = photo?.source.height;
+  return (
+    <div style={edl.conteneur} data-vue="scanner">
+      <input ref={refCamera} type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={choisir} data-champ="scan-camera" />
+      <input ref={refGalerie} type="file" accept="image/*" style={{ display: "none" }} onChange={choisir} data-champ="scan-galerie" />
+      <div style={styles.sectionHeader}>
+        <h2 style={styles.sectionTitre}>Scanner</h2>
+      </div>
+
+      {occupe && <div data-etat-scan="occupe" style={{ ...edl.carte, color: "var(--text-muted)" }}>Traitement en cours…</div>}
+
+      {etape === "accueil" && (
+        <div data-etape-scan="accueil">
+          {pages.length > 0 && (
+            <div style={edl.carte}>
+              <div style={{ fontWeight: 600, marginBottom: 10 }}>{pages.length} page{pages.length > 1 ? "s" : ""} scannée{pages.length > 1 ? "s" : ""}</div>
+              {miniatures(false)}
+              <button type="button" data-action="terminer-scan" style={{ ...edl.bouton, width: "100%" }} onClick={() => { setEnvoye(false); setEtape("fin"); }}>
+                <Share2 size={18} /> Terminer et partager en PDF
+              </button>
+            </div>
+          )}
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <button type="button" data-action="photographier" style={{ ...(pages.length ? edl.boutonDiscret : edl.bouton), padding: "18px 18px" }} disabled={occupe} onClick={() => refCamera.current?.click()}>
+              <Camera size={20} /> {pages.length ? "Scanner une autre page" : "Scanner un document"}
+            </button>
+            <button type="button" data-action="galerie" style={edl.boutonDiscret} disabled={occupe} onClick={() => refGalerie.current?.click()}>
+              Choisir une photo dans la galerie
+            </button>
+            {pages.length > 0 && <button type="button" style={{ ...edl.boutonDiscret, color: "var(--text-muted)" }} onClick={nouveauScan}>Tout effacer</button>}
+          </div>
+          <p style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 16, lineHeight: 1.5 }}>
+            Posez le document à plat sur un fond uni et photographiez-le en entier. L'appli le redresse et le nettoie, puis vous le partagez en PDF (AirDrop, mail, WhatsApp…).
+            Rien n'est envoyé ni enregistré sur le serveur : le PDF reste sur votre téléphone.
+          </p>
+        </div>
+      )}
+
+      {etape === "cadrage" && photo && (
+        <div data-etape-scan="cadrage">
+          <p style={{ fontSize: 13.5, marginTop: 0 }}>
+            {photo.fiable ? "Vérifiez que le cadre suit bien les bords du document." : "Je n'ai pas trouvé les bords avec certitude : placez les quatre coins sur le document."} Glissez les points pour les ajuster.
+          </p>
+          <div style={{ position: "relative", width: "100%", maxWidth: 560, margin: "0 auto 14px", touchAction: "none", userSelect: "none" }}>
+            <img src={photo.url} alt="Photo du document" draggable={false} style={{ display: "block", width: "100%", borderRadius: 8 }} />
+            <svg ref={refSvg} viewBox={`0 0 ${w} ${h}`} data-cadrage style={{ position: "absolute", inset: 0, width: "100%", height: "100%", touchAction: "none" }}
+              onPointerMove={deplacer} onPointerUp={() => { glisse.current = null; }} onPointerCancel={() => { glisse.current = null; }}>
+              <polygon points={photo.coins.map((c) => c.join(",")).join(" ")} fill="rgba(240,170,40,0.18)" stroke="#f0aa28" strokeWidth={w * 0.004} />
+              {photo.coins.map((c, i) => (
+                <g key={i}>
+                  <circle cx={c[0]} cy={c[1]} r={w * 0.016} fill="#f0aa28" stroke="#fff" strokeWidth={w * 0.003} />
+                  <circle cx={c[0]} cy={c[1]} r={w * 0.06} fill="transparent" data-coin={i}
+                    onPointerDown={(e) => { glisse.current = i; e.currentTarget.setPointerCapture(e.pointerId); }} style={{ cursor: "grab" }} />
+                </g>
+              ))}
+            </svg>
+          </div>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <button type="button" data-action="redresser" style={{ ...edl.bouton, flex: 1 }} disabled={occupe} onClick={redresserPhoto}><ScanLine size={18} /> Redresser</button>
+            <button type="button" style={edl.boutonDiscret} onClick={() => { setPhoto(null); setEtape("accueil"); }}>Refaire la photo</button>
+          </div>
+        </div>
+      )}
+
+      {etape === "resultat" && finale && (
+        <div data-etape-scan="resultat">
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+            {FILTRES_SCAN.map(([id, libelle]) => (
+              <button key={id} type="button" data-filtre-scan={id} onClick={() => setFiltre(id)}
+                style={{ ...edl.boutonDiscret, padding: "8px 14px", fontSize: 13.5, ...(filtre === id ? { borderColor: "var(--accent)", background: "var(--surface)" } : {}) }}>
+                {libelle}
+              </button>
+            ))}
+            <button type="button" data-action="tourner-scan" aria-label="Pivoter la page" style={{ ...edl.boutonDiscret, padding: "8px 12px" }} onClick={() => setBrute((b) => tourner90(b, true))}><RotateCw size={16} /></button>
+          </div>
+          <canvas ref={refApercu} data-apercu-scan style={{ display: "block", width: "100%", maxWidth: 560, margin: "0 auto 14px", border: "1px solid var(--border)", borderRadius: 6, background: "#fff" }} />
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <button type="button" data-action="valider-page" style={{ ...edl.bouton, flex: 1 }} disabled={occupe} onClick={ajouterPage}><Check size={18} /> Valider cette page</button>
+            <button type="button" style={edl.boutonDiscret} onClick={() => setEtape("cadrage")}>Modifier le cadre</button>
+          </div>
+        </div>
+      )}
+
+      {etape === "fin" && fichierPdf && (
+        <div data-etape-scan="fin">
+          <div style={edl.carte}>
+            <div style={{ fontWeight: 600, marginBottom: 10 }}>{pages.length} page{pages.length > 1 ? "s" : ""} · {Math.max(1, Math.round(fichierPdf.size / 1024))} Ko</div>
+            {miniatures(true)}
+            <label style={edl.label}>
+              Nom du fichier
+              <input data-champ="nom-scan" style={edl.input} value={nom} onChange={(e) => setNom(e.target.value)} maxLength={80} />
+            </label>
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <button type="button" data-action="partager-scan" style={edl.bouton} onClick={partager}>
+                <Share2 size={18} /> {partageDispo ? "Partager (AirDrop, mail, WhatsApp…)" : "Ouvrir le PDF"}
+              </button>
+              <a href={urlPdf} download={fichierPdf.name} data-action="telecharger-scan" style={{ ...edl.boutonDiscret, textDecoration: "none" }}><Download size={18} /> Télécharger le PDF</a>
+              <button type="button" style={edl.boutonDiscret} onClick={() => setEtape("accueil")}>Ajouter une page</button>
+            </div>
+          </div>
+          {envoye && (
+            <div data-scan-partage style={{ ...edl.carte, borderColor: "var(--positive)", fontSize: 13.5 }}>
+              <strong>Partagé.</strong> Quand le document est bien arrivé, vous pouvez effacer ces pages : elles n'existent nulle part ailleurs.
+              <div style={{ marginTop: 10 }}><button type="button" data-action="nouveau-scan" style={edl.boutonDiscret} onClick={nouveauScan}>Nouveau scan</button></div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

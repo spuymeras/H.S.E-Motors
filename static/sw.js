@@ -8,6 +8,7 @@ const CACHE_VERSION = "hse-motors-v1";
 const APP_SHELL = [
   "/",
   "/manifest.webmanifest",
+  "/scan.js",
   "/logo.png",
   "/logo-icon.png",
   "/icon-192.png",

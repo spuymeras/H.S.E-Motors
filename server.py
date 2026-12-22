@@ -271,7 +271,8 @@ CREATE TABLE IF NOT EXISTS charges_fixes (
     mois TEXT NOT NULL,
     nom TEXT NOT NULL,
     montant REAL NOT NULL DEFAULT 0,
-    recurrente INTEGER NOT NULL DEFAULT 1
+    recurrente INTEGER NOT NULL DEFAULT 1,
+    sans_tva INTEGER NOT NULL DEFAULT 0
 );
 
 -- Mois pour lesquels les charges récurrentes ont déjà été reportées : un mois n'est généré qu'une fois, pour
@@ -601,6 +602,8 @@ def migrer_db(db):
     colonnes_charges = {row["name"] for row in db.execute("PRAGMA table_info(charges_fixes)")}
     if colonnes_charges and "recurrente" not in colonnes_charges:
         db.execute("ALTER TABLE charges_fixes ADD COLUMN recurrente INTEGER NOT NULL DEFAULT 1")
+    if colonnes_charges and "sans_tva" not in colonnes_charges:  # emprunt, assurance… : montant compté tel quel
+        db.execute("ALTER TABLE charges_fixes ADD COLUMN sans_tva INTEGER NOT NULL DEFAULT 0")
 
     # Avis Google : passage d'un simple compteur mensuel saisi par l'admin à des fiches
     # individuelles (nom du client, vendeur/acheteur, dossier lié) ajoutées par le
@@ -2713,7 +2716,7 @@ def mois_courant_str():
 
 
 # Les charges sont saisies TTC ; seul le montant HT (après retrait de la TVA) entre
-# dans le calcul du bénéfice.
+# dans le calcul du bénéfice. Une charge « sans TVA » (emprunt, assurance…) compte en entier.
 TVA_CHARGES_FIXES = 0.20
 
 
@@ -2726,8 +2729,9 @@ def charge_fixe_dict(row, ent):
         "mois": row["mois"],
         "nom": row["nom"],
         "montant": row["montant"],
-        "montant_ht": row["montant"] / (1 + TVA_CHARGES_FIXES),
+        "montant_ht": row["montant"] if row["sans_tva"] else row["montant"] / (1 + TVA_CHARGES_FIXES),
         "recurrente": bool(row["recurrente"]),
+        "sans_tva": bool(row["sans_tva"]),
     }
 
 
@@ -2753,8 +2757,8 @@ def reporter_charges_fixes(db):
         ).rowcount
         if nouveau:
             db.execute(
-                """INSERT INTO charges_fixes (entreprise_id, mois, nom, montant, recurrente)
-                   SELECT entreprise_id, ?, nom, montant, 1 FROM charges_fixes AS s
+                """INSERT INTO charges_fixes (entreprise_id, mois, nom, montant, recurrente, sans_tva)
+                   SELECT entreprise_id, ?, nom, montant, 1, sans_tva FROM charges_fixes AS s
                    WHERE s.mois = ? AND s.recurrente = 1 AND NOT EXISTS (
                        SELECT 1 FROM charges_fixes AS d WHERE d.mois = ? AND d.entreprise_id = s.entreprise_id AND d.nom = s.nom)
                    ORDER BY s.id""",
@@ -3083,8 +3087,8 @@ def create_charge_fixe():
 
     reporter_charges_fixes(db)
     cur = db.execute(
-        "INSERT INTO charges_fixes (entreprise_id, mois, nom, montant, recurrente) VALUES (?, ?, ?, ?, ?)",
-        (entreprise_id, mois_courant_str(), nom, montant, 1 if data.get("recurrente", True) else 0),
+        "INSERT INTO charges_fixes (entreprise_id, mois, nom, montant, recurrente, sans_tva) VALUES (?, ?, ?, ?, ?, ?)",
+        (entreprise_id, mois_courant_str(), nom, montant, 1 if data.get("recurrente", True) else 0, 1 if data.get("sans_tva") else 0),
     )
     db.commit()
     row = db.execute("SELECT * FROM charges_fixes WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -3111,7 +3115,11 @@ def update_charge_fixe(charge_id):
         return jsonify(error="Nom et montant (>0) sont requis"), 400
 
     recurrente = 1 if data.get("recurrente", row["recurrente"]) else 0
-    db.execute("UPDATE charges_fixes SET nom = ?, montant = ?, recurrente = ? WHERE id = ?", (nom, montant, recurrente, charge_id))
+    sans_tva = 1 if data.get("sans_tva", row["sans_tva"]) else 0
+    db.execute(
+        "UPDATE charges_fixes SET nom = ?, montant = ?, recurrente = ?, sans_tva = ? WHERE id = ?",
+        (nom, montant, recurrente, sans_tva, charge_id),
+    )
     db.commit()
     row = db.execute("SELECT * FROM charges_fixes WHERE id = ?", (charge_id,)).fetchone()
     return jsonify(enrichir_charge_fixe(db, row))

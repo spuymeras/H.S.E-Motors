@@ -78,5 +78,28 @@ with app.app_context():
     details = [json.loads(r["detail"]).get("lignes", []) for r in server.get_db().execute("select detail from journal_activite where detail is not null and detail != ''")]
 v("journal : « Chaque mois » en Oui/Non", any(["Chaque mois", "Oui", "Non"] in d for d in details), details[-6:])
 
+# --- sans TVA
+mois["courant"] = "2027-05"
+emprunt = creer(e1, "Emprunt", 1437.42, sans_tva=True)
+logiciel = creer(e1, "Logiciel", 120)
+v("sans TVA : le montant compte en entier", emprunt["sans_tva"] is True and emprunt["montant_ht"] == 1437.42, emprunt)
+v("par défaut, la TVA est retirée", logiciel["sans_tva"] is False and abs(logiciel["montant_ht"] - 100) < 1e-9, logiciel)
+mois["courant"] = "2027-06"
+v("sans TVA conservé au report", ligne("2027-06", "Emprunt")["sans_tva"] is True and ligne("2027-06", "Emprunt")["montant_ht"] == 1437.42 and ligne("2027-06", "Logiciel")["sans_tva"] is False)
+r = adm.put(f"/api/charges-fixes/{ligne('2027-06', 'Emprunt')['id']}", json={"montant": 1500})
+v("modifier le montant ne décoche pas sans TVA", r.get_json()["sans_tva"] is True and r.get_json()["montant_ht"] == 1500, r.get_json())
+r = adm.put(f"/api/charges-fixes/{ligne('2027-06', 'Logiciel')['id']}", json={"sans_tva": True})
+v("cocher sans TVA sur une charge existante", r.get_json()["montant_ht"] == 120, r.get_json())
+v("le mois précédent garde son calcul", ligne("2027-05", "Logiciel")["sans_tva"] is False)
+
+# --- base déjà migrée une première fois (sans la colonne sans_tva) : ajoutée sans rien perdre
+with app.app_context():
+    db = server.get_db()
+    db.execute("ALTER TABLE charges_fixes RENAME COLUMN sans_tva TO ancienne_colonne"); db.commit()
+    avant = db.execute("select count(*) c, sum(montant) s from charges_fixes").fetchone()
+    server.migrer_db(db); db.commit()
+    apres = db.execute("select count(*) c, sum(montant) s, sum(sans_tva) t from charges_fixes").fetchone()
+    v("migration : colonne ajoutée, décochée, rien de perdu", (apres["c"], apres["s"], apres["t"]) == (avant["c"], avant["s"], 0))
+
 print(f"{n - len(echecs)}/{n} vérifications OK")
 sys.exit(1 if echecs else 0)

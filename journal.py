@@ -24,7 +24,7 @@ LIBELLES_COLONNES = {
     "achat_livraison": "Livraison (achat)", "vente_livraison": "Livraison (vente)", "role_commercial": "Rôle du commercial",
     "livre": "Livré", "prix_net_vendeur": "Prix net vendeur", "prix_affiche": "Prix affiché", "date_dernier_appel": "Dernier appel",
     "acces_mandats": "Accès suivi mandat", "nom": "Nom", "identifiant": "Identifiant", "role": "Rôle", "taux": "Taux",
-    "actif": "Actif", "objectif_ca_ht_brut": "Objectif CA HT", "couleur": "Couleur", "montant": "Montant", "mois": "Mois", "recurrente": "Chaque mois",
+    "actif": "Actif", "objectif_ca_ht_brut": "Objectif CA HT", "couleur": "Couleur", "montant": "Montant", "mois": "Mois", "recurrente": "Chaque mois", "sans_tva": "Sans TVA",
     "marque": "Marque", "modele": "Modèle", "statut": "Statut",
 }
 
@@ -132,7 +132,7 @@ def _lisible(db, colonne, valeur):
         return _nom_de(db, "commerciaux", valeur) or valeur
     if colonne == "entreprise_id":
         return _nom_de(db, "entreprises", valeur) or valeur
-    if colonne == "recurrente":
+    if colonne in ("recurrente", "sans_tva"):
         return "Oui" if valeur else "Non"
     return _valeur(valeur)
 

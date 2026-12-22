@@ -2651,7 +2651,8 @@ function ChargesFixes({ donnees, entreprises, entrepriseFiltre, onRafraichir, on
         Propres à chaque entreprise. Les charges « chaque mois » sont reportées automatiquement le mois suivant ;
         modifier ou supprimer une charge vaut pour le mois en cours et les suivants. Les mois passés restent
         consultables mais ne sont plus modifiables. {!peutModifier && "Lecture seule — réservé à l'administrateur principal."}
-        {" "}Saisie en TTC ; le bénéfice se calcule sur le montant HT (TVA à 20% retirée automatiquement).
+        {" "}Saisie en TTC ; le bénéfice se calcule sur le montant HT (TVA à 20% retirée automatiquement, sauf pour les
+        charges « sans TVA » comme un emprunt ou une assurance).
       </div>
 
       {donnees.length === 0 ? (
@@ -2685,6 +2686,7 @@ function ChargesFixes({ donnees, entreprises, entrepriseFiltre, onRafraichir, on
                     <td style={styles.td}>{libelleMois(c.mois)}</td>
                     <td style={styles.td}>
                       {c.nom}
+                      {c.sans_tva && <span data-sans-tva style={{ marginLeft: 8, fontSize: 11.5, color: "var(--text-muted)", whiteSpace: "nowrap" }}>sans TVA</span>}
                       {!c.recurrente && <span data-ponctuelle style={{ marginLeft: 8, fontSize: 11.5, color: "var(--text-muted)", whiteSpace: "nowrap" }}>une seule fois</span>}
                     </td>
                     <td style={{ ...styles.td, ...styles.mono, textAlign: "right" }}>{fmtEUR(c.montant)}</td>
@@ -2748,6 +2750,7 @@ function ModalChargeFixe({ charge, entreprises, entrepriseIdParDefaut, onFermer,
   const [nom, setNom] = useState(charge.nom || "");
   const [montant, setMontant] = useState(charge.montant ?? "");
   const [recurrente, setRecurrente] = useState(charge.recurrente ?? true);
+  const [sansTva, setSansTva] = useState(charge.sans_tva ?? false);
   const [entrepriseId, setEntrepriseId] = useState(
     charge.entreprise_id || entrepriseIdParDefaut || entreprises[0]?.id
   );
@@ -2792,10 +2795,15 @@ function ModalChargeFixe({ charge, entreprises, entrepriseIdParDefaut, onFermer,
           <input style={styles.input} type="number" value={montant} onChange={(e) => setMontant(e.target.value)} placeholder="0" />
         </label>
 
+        <label style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0 12px", fontSize: 13.5, cursor: "pointer" }}>
+          <input type="checkbox" data-champ="charge-sans-tva" checked={sansTva} onChange={(e) => setSansTva(e.target.checked)} style={{ width: 18, height: 18 }} />
+          Sans TVA (emprunt, assurance…)
+        </label>
+
         <div style={styles.tcaApercu}>
-          <span>Montant HT (TVA 20% retirée)</span>
+          <span>{sansTva ? "Montant compté dans le bénéfice" : "Montant HT (TVA 20% retirée)"}</span>
           <span style={{ fontFamily: "'IBM Plex Mono', monospace", color: "var(--text-muted)", fontWeight: 600 }}>
-            {fmtEUR((Number(montant) || 0) / 1.2)}
+            {fmtEUR((Number(montant) || 0) / (sansTva ? 1 : 1.2))}
           </span>
         </div>
 
@@ -2807,7 +2815,7 @@ function ModalChargeFixe({ charge, entreprises, entrepriseIdParDefaut, onFermer,
         <button
           style={{ ...styles.boutonConnexion, opacity: valide ? 1 : 0.5, cursor: valide ? "pointer" : "not-allowed" }}
           disabled={!valide}
-          onClick={() => valide && onValider({ nom: nom.trim(), montant: Number(montant), entreprise_id: entrepriseId, recurrente })}
+          onClick={() => valide && onValider({ nom: nom.trim(), montant: Number(montant), entreprise_id: entrepriseId, recurrente, sans_tva: sansTva })}
         >
           {estEdition ? "Enregistrer les modifications" : "Ajouter la charge"}
         </button>

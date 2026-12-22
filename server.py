@@ -270,7 +270,15 @@ CREATE TABLE IF NOT EXISTS charges_fixes (
     entreprise_id INTEGER NOT NULL REFERENCES entreprises(id),
     mois TEXT NOT NULL,
     nom TEXT NOT NULL,
-    montant REAL NOT NULL DEFAULT 0
+    montant REAL NOT NULL DEFAULT 0,
+    recurrente INTEGER NOT NULL DEFAULT 1
+);
+
+-- Mois pour lesquels les charges récurrentes ont déjà été reportées : un mois n'est généré qu'une fois, pour
+-- qu'une charge supprimée ne réapparaisse jamais.
+CREATE TABLE IF NOT EXISTS charges_fixes_reports (
+    mois TEXT PRIMARY KEY,
+    genere_le TEXT NOT NULL
 );
 
 -- Suivi des mandats en cours (véhicules en stock) : remplace le tableur de suivi.
@@ -588,6 +596,11 @@ def migrer_db(db):
                     "INSERT INTO charges_fixes (entreprise_id, mois, nom, montant) VALUES (?, ?, ?, ?)",
                     (premiere_entreprise["id"], mois_courant, ancienne["nom"], ancienne["montant"]),
                 )
+
+    # Charges fixes reportées d'un mois sur l'autre : celles déjà saisies sont considérées comme mensuelles.
+    colonnes_charges = {row["name"] for row in db.execute("PRAGMA table_info(charges_fixes)")}
+    if colonnes_charges and "recurrente" not in colonnes_charges:
+        db.execute("ALTER TABLE charges_fixes ADD COLUMN recurrente INTEGER NOT NULL DEFAULT 1")
 
     # Avis Google : passage d'un simple compteur mensuel saisi par l'admin à des fiches
     # individuelles (nom du client, vendeur/acheteur, dossier lié) ajoutées par le
@@ -2688,10 +2701,11 @@ def update_refacturation_tarif():
 
 # ---------- Routes: charges fixes (admin uniquement) ----------
 #
-# Liste de postes de charges (nom + montant), propre à chaque entreprise et remise à
-# zéro chaque mois : une charge n'existe que pour le mois où elle a été créée, et ne
-# peut être créée que dans le mois courant. Les mois passés restent consultables (comme
-# le CA) mais ne sont plus modifiables, pour garder un historique fiable.
+# Liste de postes de charges (nom + montant), propre à chaque entreprise et rattachée à un
+# mois. Une charge « chaque mois » (recurrente) est recopiée automatiquement sur le mois
+# suivant ; la modifier vaut pour ce mois et les suivants, la supprimer ou la décocher arrête
+# le report. Une charge n'est créée, modifiée ou supprimée que dans le mois courant : les mois
+# passés restent consultables (comme le CA) mais figés, pour garder un historique fiable.
 
 
 def mois_courant_str():
@@ -2713,7 +2727,41 @@ def charge_fixe_dict(row, ent):
         "nom": row["nom"],
         "montant": row["montant"],
         "montant_ht": row["montant"] / (1 + TVA_CHARGES_FIXES),
+        "recurrente": bool(row["recurrente"]),
     }
+
+
+def mois_suivant(mois):
+    annee, m = int(mois[:4]), int(mois[5:7])
+    return f"{annee + m // 12:04d}-{m % 12 + 1:02d}"
+
+
+def reporter_charges_fixes(db):
+    """Recopie les charges « chaque mois » jusqu'au mois courant, mois après mois (même si personne n'a ouvert
+    l'appli pendant un mois entier). Sans effet si c'est déjà fait ; sûr avec plusieurs processus."""
+    courant = mois_courant_str()
+    dernier = db.execute("SELECT MAX(mois) AS m FROM charges_fixes_reports").fetchone()["m"]
+    if dernier is None:  # premier passage : on part du dernier mois saisi avant le mois en cours
+        dernier = db.execute("SELECT MAX(mois) AS m FROM charges_fixes WHERE mois < ?", (courant,)).fetchone()["m"]
+    if dernier is None or dernier >= courant:
+        return
+    while dernier < courant:
+        mois = mois_suivant(dernier)
+        nouveau = db.execute(
+            "INSERT OR IGNORE INTO charges_fixes_reports (mois, genere_le) VALUES (?, ?)",
+            (mois, datetime.utcnow().isoformat(timespec="seconds")),
+        ).rowcount
+        if nouveau:
+            db.execute(
+                """INSERT INTO charges_fixes (entreprise_id, mois, nom, montant, recurrente)
+                   SELECT entreprise_id, ?, nom, montant, 1 FROM charges_fixes AS s
+                   WHERE s.mois = ? AND s.recurrente = 1 AND NOT EXISTS (
+                       SELECT 1 FROM charges_fixes AS d WHERE d.mois = ? AND d.entreprise_id = s.entreprise_id AND d.nom = s.nom)
+                   ORDER BY s.id""",
+                (mois, dernier, mois),
+            )
+        dernier = mois
+    db.commit()
 
 
 def enrichir_charge_fixe(db, row):
@@ -3009,6 +3057,7 @@ def mandat_vendu(mandat_id):
 @admin_required
 def list_charges_fixes():
     db = get_db()
+    reporter_charges_fixes(db)
     rows = db.execute("SELECT * FROM charges_fixes ORDER BY mois DESC, id").fetchall()
     return jsonify([enrichir_charge_fixe(db, r) for r in rows])
 
@@ -3032,9 +3081,10 @@ def create_charge_fixe():
     if not db.execute("SELECT 1 FROM entreprises WHERE id = ?", (entreprise_id,)).fetchone():
         return jsonify(error="Entreprise inconnue"), 400
 
+    reporter_charges_fixes(db)
     cur = db.execute(
-        "INSERT INTO charges_fixes (entreprise_id, mois, nom, montant) VALUES (?, ?, ?, ?)",
-        (entreprise_id, mois_courant_str(), nom, montant),
+        "INSERT INTO charges_fixes (entreprise_id, mois, nom, montant, recurrente) VALUES (?, ?, ?, ?, ?)",
+        (entreprise_id, mois_courant_str(), nom, montant, 1 if data.get("recurrente", True) else 0),
     )
     db.commit()
     row = db.execute("SELECT * FROM charges_fixes WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -3060,7 +3110,8 @@ def update_charge_fixe(charge_id):
     if not nom or montant <= 0:
         return jsonify(error="Nom et montant (>0) sont requis"), 400
 
-    db.execute("UPDATE charges_fixes SET nom = ?, montant = ? WHERE id = ?", (nom, montant, charge_id))
+    recurrente = 1 if data.get("recurrente", row["recurrente"]) else 0
+    db.execute("UPDATE charges_fixes SET nom = ?, montant = ?, recurrente = ? WHERE id = ?", (nom, montant, recurrente, charge_id))
     db.commit()
     row = db.execute("SELECT * FROM charges_fixes WHERE id = ?", (charge_id,)).fetchone()
     return jsonify(enrichir_charge_fixe(db, row))

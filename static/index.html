@@ -2648,8 +2648,9 @@ function ChargesFixes({ donnees, entreprises, entrepriseFiltre, onRafraichir, on
         )}
       </div>
       <div style={styles.tauxAutoAide}>
-        Remises à zéro chaque mois et propres à chaque entreprise — les mois passés restent consultables mais ne
-        sont plus modifiables. {!peutModifier && "Lecture seule — réservé à l'administrateur principal."}
+        Propres à chaque entreprise. Les charges « chaque mois » sont reportées automatiquement le mois suivant ;
+        modifier ou supprimer une charge vaut pour le mois en cours et les suivants. Les mois passés restent
+        consultables mais ne sont plus modifiables. {!peutModifier && "Lecture seule — réservé à l'administrateur principal."}
         {" "}Saisie en TTC ; le bénéfice se calcule sur le montant HT (TVA à 20% retirée automatiquement).
       </div>
 
@@ -2682,7 +2683,10 @@ function ChargesFixes({ donnees, entreprises, entrepriseFiltre, onRafraichir, on
                       </td>
                     )}
                     <td style={styles.td}>{libelleMois(c.mois)}</td>
-                    <td style={styles.td}>{c.nom}</td>
+                    <td style={styles.td}>
+                      {c.nom}
+                      {!c.recurrente && <span data-ponctuelle style={{ marginLeft: 8, fontSize: 11.5, color: "var(--text-muted)", whiteSpace: "nowrap" }}>une seule fois</span>}
+                    </td>
                     <td style={{ ...styles.td, ...styles.mono, textAlign: "right" }}>{fmtEUR(c.montant)}</td>
                     <td style={{ ...styles.td, ...styles.mono, textAlign: "right", color: "var(--text-muted)" }}>{fmtEUR(c.montant_ht)}</td>
                     <td style={{ ...styles.td, whiteSpace: "nowrap" }}>
@@ -2743,6 +2747,7 @@ function ModalChargeFixe({ charge, entreprises, entrepriseIdParDefaut, onFermer,
   const estEdition = Boolean(charge.id);
   const [nom, setNom] = useState(charge.nom || "");
   const [montant, setMontant] = useState(charge.montant ?? "");
+  const [recurrente, setRecurrente] = useState(charge.recurrente ?? true);
   const [entrepriseId, setEntrepriseId] = useState(
     charge.entreprise_id || entrepriseIdParDefaut || entreprises[0]?.id
   );
@@ -2794,10 +2799,15 @@ function ModalChargeFixe({ charge, entreprises, entrepriseIdParDefaut, onFermer,
           </span>
         </div>
 
+        <label style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0 16px", fontSize: 13.5, cursor: "pointer" }}>
+          <input type="checkbox" data-champ="charge-recurrente" checked={recurrente} onChange={(e) => setRecurrente(e.target.checked)} style={{ width: 18, height: 18 }} />
+          Reporter automatiquement chaque mois
+        </label>
+
         <button
           style={{ ...styles.boutonConnexion, opacity: valide ? 1 : 0.5, cursor: valide ? "pointer" : "not-allowed" }}
           disabled={!valide}
-          onClick={() => valide && onValider({ nom: nom.trim(), montant: Number(montant), entreprise_id: entrepriseId })}
+          onClick={() => valide && onValider({ nom: nom.trim(), montant: Number(montant), entreprise_id: entrepriseId, recurrente })}
         >
           {estEdition ? "Enregistrer les modifications" : "Ajouter la charge"}
         </button>
